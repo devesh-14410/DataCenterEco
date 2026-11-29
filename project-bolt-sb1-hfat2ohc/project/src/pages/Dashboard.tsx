@@ -637,6 +637,7 @@ function ApiView({ copyScript, downloadScript, copyState, logs, agentNodeId, set
 
 /* ---------- Admin Master Panel: verified database telemetry only ---------- */
 type AdminTelemetryNode = {
+  node_key: string;
   node_id: string;
   hardware_type: string | null;
   metrics: Record<string, unknown>;
@@ -781,7 +782,7 @@ function AdminMasterPanel() {
                       ? 'bg-amber-500/15 text-amber-400'
                       : 'bg-red-500/10 text-red-400';
                   return (
-                    <tr key={node.node_id} className="border-b border-ink-700/40 last:border-0 hover:bg-ink-800/30">
+                    <tr key={node.node_key} className="border-b border-ink-700/40 last:border-0 hover:bg-ink-800/30">
                       <td className="px-4 py-3 font-mono text-xs text-volt-400">{node.node_id}</td>
                       <td className="max-w-[220px] px-4 py-3 text-xs text-ink-300">{node.hardware_type || 'Not reported'}</td>
                       <td className="px-4 py-3 tabular-nums text-ink-200">{metricText(node.metrics?.cpu_utilization_percent, '%')}</td>
