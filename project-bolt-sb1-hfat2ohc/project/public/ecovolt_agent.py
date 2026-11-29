@@ -104,7 +104,6 @@ def send_packet(token, hardware):
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
-        "User-Agent": "EcoVolt-Monitoring-Agent/1.1",
         "Authorization": "Bearer " + token.strip()
     }
     # Optional Vercel Preview protection bypass; keep the secret in the local environment only.
@@ -114,7 +113,7 @@ def send_packet(token, hardware):
 
     request = urllib.request.Request(
         ECOVOLT_ENDPOINT,
-        data=json.dumps(payload).encode("utf-8"),
+        data=json.dumps(payload, allow_nan=False).encode("utf-8"),
         headers=headers,
         method="POST"
     )
