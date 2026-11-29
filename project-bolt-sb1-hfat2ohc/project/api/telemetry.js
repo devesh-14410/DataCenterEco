@@ -89,8 +89,9 @@ export default async function handler(req, res) {
 
       const latestByNode = new Map();
       for (const row of data || []) {
-        if (!latestByNode.has(row.node_id)) {
-          latestByNode.set(row.node_id, {
+        const nodeKey = `${row.account_id ?? "legacy"}:${row.node_id}`;
+        if (!latestByNode.has(nodeKey)) {
+          latestByNode.set(nodeKey, {
             node_id: row.node_id,
             hardware_type: row.hardware_type,
             metrics: row.metrics,
