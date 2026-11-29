@@ -44,12 +44,16 @@ export default async function handler(req, res) {
       }
 
       const isAdmin = authData.user.app_metadata?.role === "admin";
+      // Customer scope is resolved only from the authenticated user's own account row.
+      // This query parameter cannot grant global access.
+      const customerScope = req.query?.scope === "customer";
+      const isGlobalAdminView = isAdmin && !customerScope;
       let query = supabase
         .from("telemetry_readings")
         .select("node_id, hardware_type, metrics, recorded_at, account_id")
         .order("recorded_at", { ascending: false });
 
-      if (!isAdmin) {
+      if (!isGlobalAdminView) {
         const { data: account, error: accountError } = await supabase
           .from("customer_accounts")
           .select("account_id")
@@ -74,7 +78,7 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: "Unable to retrieve telemetry" });
       }
 
-      if (!isAdmin) {
+      if (!isGlobalAdminView) {
         const latest = data?.[0];
         if (!latest) {
           return res.status(200).json({ status: "No telemetry assigned to this account", last_updated: null });
