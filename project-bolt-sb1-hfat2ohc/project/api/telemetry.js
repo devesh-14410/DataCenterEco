@@ -92,6 +92,7 @@ export default async function handler(req, res) {
         const nodeKey = `${row.account_id ?? "legacy"}:${row.node_id}`;
         if (!latestByNode.has(nodeKey)) {
           latestByNode.set(nodeKey, {
+            node_key: nodeKey,
             node_id: row.node_id,
             hardware_type: row.hardware_type,
             metrics: row.metrics,
