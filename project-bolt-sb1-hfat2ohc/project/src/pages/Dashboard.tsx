@@ -235,6 +235,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
             tokenError={tokenError}
             generateAgentToken={generateAgentToken}
           />}
+      </main>
 
       {/* Hard paywall / Blockwall — locks controls when trial expires and not subscribed */}
       {session && !session.is_subscribed && isTrialExpired && <Blockwall onNavigate={onNavigate} />}
