@@ -166,13 +166,11 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
           {isAdmin && (
             <NavItem id="master" current={view} onClick={setView} icon={<ShieldCheck size={16} />} label="Global Master Panel" />
           )}
-          {!isAdmin && (
-            <>
-              <NavItem id="live" current={view} onClick={setView} icon={<Activity size={16} />} label="Live Infrastructure" />
-              <NavItem id="analytics" current={view} onClick={setView} icon={<BarChart3 size={16} />} label="Energy Savings Analytics" />
-              <NavItem id="api" current={view} onClick={setView} icon={<Terminal size={16} />} label="API & Script Hub" />
-            </>
-          )}
+          <>
+            <NavItem id="live" current={view} onClick={setView} icon={<Activity size={16} />} label="My Customer Workspace" />
+            <NavItem id="analytics" current={view} onClick={setView} icon={<BarChart3 size={16} />} label="Energy & Performance Analytics" />
+            <NavItem id="api" current={view} onClick={setView} icon={<Terminal size={16} />} label="API & Script Hub" />
+          </>
         </nav>
         <div className="px-3">
           <div className="divider mb-4" />
@@ -198,28 +196,34 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
 
       {/* Main */}
       <main className="flex-1 py-6 md:pl-6">
-        {/* mobile nav */}
-        {!isAdmin && (
-          <div className="mb-4 flex gap-1 overflow-x-auto md:hidden">
+        {/* Admins can switch workspace without changing identity or role. */}
+        {isAdmin && (
+          <div className="mb-5 flex flex-wrap items-center gap-2 rounded-xl border border-ink-700/60 bg-ink-900/40 p-3">
+            <span className="mr-2 text-xs font-semibold uppercase tracking-wider text-ink-400">Account mode</span>
+            <button type="button" onClick={() => setView('master')} aria-pressed={view === 'master'} className={`rounded-lg px-4 py-2 text-sm font-semibold ${view === 'master' ? 'btn-volt' : 'btn-ghost'}`}>
+              <ShieldCheck size={15} className="mr-2 inline" /> Admin Console
+            </button>
+            <button type="button" onClick={() => setView('live')} aria-pressed={view !== 'master'} className={`rounded-lg px-4 py-2 text-sm font-semibold ${view !== 'master' ? 'btn-volt' : 'btn-ghost'}`}>
+              <Server size={15} className="mr-2 inline" /> My Customer Workspace
+            </button>
+            <span className="text-xs text-ink-500">Same account · Admin privileges retained</span>
+          </div>
+        )}
+
+        {view !== 'master' && (
+          <div className="mb-4 flex flex-wrap gap-1">
             {(['live', 'analytics', 'api'] as DashboardView[]).map((v) => (
-              <button
-                key={v}
-                onClick={() => setView(v)}
-                className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs ${
-                  view === v ? 'btn-volt' : 'btn-ghost'
-                }`}
-              >
-                {v === 'live' ? 'Live' : v === 'analytics' ? 'Analytics' : 'API Hub'}
+              <button key={v} onClick={() => setView(v)} className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs ${view === v ? 'btn-volt' : 'btn-ghost'}`}>
+                {v === 'live' ? 'Live Infrastructure' : v === 'analytics' ? 'Analytics' : 'API Hub'}
               </button>
             ))}
           </div>
         )}
 
-        {isAdmin && <AdminMasterPanel />}
-
-        {!isAdmin && view === 'live' && <ClientTelemetryPanel />}
-        {!isAdmin && view === 'analytics' && <ClientAnalyticsView />}
-        {!isAdmin && view === 'api' && <ApiView
+        {isAdmin && view === 'master' && <AdminMasterPanel />}
+        {view === 'live' && <ClientTelemetryPanel />}
+        {view === 'analytics' && <ClientAnalyticsView />}
+        {view === 'api' && <ApiView
             copyScript={copyScript}
             downloadScript={downloadScript}
             copyState={copyState}
@@ -231,7 +235,6 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
             tokenError={tokenError}
             generateAgentToken={generateAgentToken}
           />}
-      </main>
 
       {/* Hard paywall / Blockwall — locks controls when trial expires and not subscribed */}
       {session && !session.is_subscribed && isTrialExpired && <Blockwall onNavigate={onNavigate} />}
@@ -273,7 +276,7 @@ function ClientTelemetryPanel() {
         const token = data.session?.access_token;
         if (!token) return;
 
-        const response = await fetch('/api/telemetry', {
+        const response = await fetch('/api/telemetry?scope=customer', {
           cache: 'no-store',
           headers: { Authorization: `Bearer ${token}` },
         });
