@@ -37,6 +37,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
   const [logs, setLogs] = useState<LogPacket[]>([]);
   const [savings, setSavings] = useState(0);
   const [copyState, setCopyState] = useState(false);
+  const [copyLoading, setCopyLoading] = useState(false);
   const [agentNodeId, setAgentNodeId] = useState('ecovolt-node-01');
   const [agentToken, setAgentToken] = useState('');
   const [tokenLoading, setTokenLoading] = useState(false);
@@ -93,20 +94,26 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
     const response = await fetch('/ecovolt_agent.py', { cache: 'no-store' });
     if (!response.ok) throw new Error('Unable to load the Python agent file.');
     const source = await response.text();
-    return source.replace(
-      'https://ecovoltofficial.in/api/telemetry',
-      `${window.location.origin}/api/telemetry`
-    );
+    const configuredEndpoint = `${window.location.origin}/api/telemetry`;
+    return source
+      .replace('https://ecovoltofficial.in/api/telemetry', configuredEndpoint)
+      .replace('ECOVOLT_NODE_ID = ""', `ECOVOLT_NODE_ID = ${JSON.stringify(agentNodeId.trim())}`);
   }
 
   async function copyScript() {
+    if (copyLoading) return;
+    setCopyLoading(true);
+    setCopyState(false);
+    setTokenError('');
     try {
       const script = await getConfiguredAgentScript();
       await navigator.clipboard.writeText(script);
       setCopyState(true);
-      window.setTimeout(() => setCopyState(false), 1600);
+      window.setTimeout(() => setCopyState(false), 1800);
     } catch (error) {
       setTokenError(error instanceof Error ? error.message : 'Unable to copy agent script.');
+    } finally {
+      setCopyLoading(false);
     }
   }
 
@@ -227,6 +234,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
             copyScript={copyScript}
             downloadScript={downloadScript}
             copyState={copyState}
+            copyLoading={copyLoading}
             logs={logs}
             agentNodeId={agentNodeId}
             setAgentNodeId={setAgentNodeId}
@@ -568,10 +576,11 @@ function StatBox({ icon, label, value, accent }: { icon: React.ReactNode; label:
 }
 
 /* ---------- API View ---------- */
-function ApiView({ copyScript, downloadScript, copyState, logs, agentNodeId, setAgentNodeId, agentToken, tokenLoading, tokenError, generateAgentToken }: {
+function ApiView({ copyScript, downloadScript, copyState, copyLoading, logs, agentNodeId, setAgentNodeId, agentToken, tokenLoading, tokenError, generateAgentToken }: {
   copyScript: () => void;
   downloadScript: () => void;
   copyState: boolean;
+  copyLoading: boolean;
   logs: LogPacket[];
   agentNodeId: string;
   setAgentNodeId: (value: string) => void;
@@ -597,8 +606,18 @@ function ApiView({ copyScript, downloadScript, copyState, logs, agentNodeId, set
             </div>
             <div className="flex items-center gap-2">
               <button onClick={downloadScript} className="btn-ghost rounded-md px-2.5 py-1.5 text-xs">Download</button>
-              <button onClick={copyScript} className="btn-ghost flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs">
-              {copyState ? <><Check size={13} className="text-volt-500" /> Copied</> : <><Copy size={13} /> Copy</>}
+              <button
+                type="button"
+                onClick={copyScript}
+                disabled={copyLoading}
+                aria-live="polite"
+                className="btn-ghost flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-all duration-100 active:translate-y-px active:scale-[0.97] active:shadow-inner focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-volt-500 disabled:cursor-wait disabled:opacity-60"
+              >
+                {copyLoading
+                  ? 'Copying…'
+                  : copyState
+                    ? <><Check size={13} className="text-volt-500" /> Copied</>
+                    : <><Copy size={13} /> Copy</>}
               </button>
             </div>
           </div>
