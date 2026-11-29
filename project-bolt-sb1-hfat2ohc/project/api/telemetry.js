@@ -43,13 +43,13 @@ export default async function handler(req, res) {
         return res.status(401).json({ error: "Invalid or expired session" });
       }
 
+      const isAdmin = authData.user.app_metadata?.role === "admin";
       let query = supabase
         .from("telemetry_readings")
-        .select("node_id, hardware_type, metrics, recorded_at")
-        .order("recorded_at", { ascending: false })
-        .limit(1);
+        .select("node_id, hardware_type, metrics, recorded_at, account_id")
+        .order("recorded_at", { ascending: false });
 
-      if (authData.user.app_metadata?.role !== "admin") {
+      if (!isAdmin) {
         const { data: account, error: accountError } = await supabase
           .from("customer_accounts")
           .select("account_id")
@@ -62,24 +62,49 @@ export default async function handler(req, res) {
         }
         if (!account) return res.status(403).json({ error: "Customer account is not provisioned" });
 
-        query = query.eq("account_id", account.account_id);
+        query = query.eq("account_id", account.account_id).limit(1);
+      } else {
+        // Admins receive the newest reading per node, not a fabricated aggregate.
+        query = query.limit(500);
       }
 
-      const { data, error } = await query.maybeSingle();
+      const { data, error } = await query;
       if (error) {
         console.error("Telemetry read failed:", error.message);
         return res.status(500).json({ error: "Unable to retrieve telemetry" });
       }
 
-      if (!data) {
-        return res.status(200).json({ status: "No telemetry assigned to this account", last_updated: null });
+      if (!isAdmin) {
+        const latest = data?.[0];
+        if (!latest) {
+          return res.status(200).json({ status: "No telemetry assigned to this account", last_updated: null });
+        }
+        return res.status(200).json({
+          node_id: latest.node_id,
+          hardware_type: latest.hardware_type,
+          metrics: latest.metrics,
+          last_updated: latest.recorded_at
+        });
       }
 
+      const latestByNode = new Map();
+      for (const row of data || []) {
+        if (!latestByNode.has(row.node_id)) {
+          latestByNode.set(row.node_id, {
+            node_id: row.node_id,
+            hardware_type: row.hardware_type,
+            metrics: row.metrics,
+            last_updated: row.recorded_at,
+            account_assigned: Boolean(row.account_id)
+          });
+        }
+      }
+
+      const nodes = Array.from(latestByNode.values());
       return res.status(200).json({
-        node_id: data.node_id,
-        hardware_type: data.hardware_type,
-        metrics: data.metrics,
-        last_updated: data.recorded_at
+        nodes,
+        total_nodes: nodes.length,
+        last_updated: nodes[0]?.last_updated ?? null
       });
     }
 
