@@ -13,6 +13,7 @@ import urllib.request
 import psutil
 
 ECOVOLT_ENDPOINT = os.environ.get("ECOVOLT_ENDPOINT", "https://ecovoltofficial.in/api/telemetry")
+ECOVOLT_NODE_ID = ""  # Set by Script Hub; ECOVOLT_NODE_ID environment variable takes priority.
 INTERVAL_SECONDS = max(5, int(os.environ.get("ECOVOLT_INTERVAL_SECONDS", "5")))
 
 
@@ -38,7 +39,7 @@ def discover_hardware():
         "Select-Object -First 1 -ExpandProperty Name"
     )
     return {
-        "node_id": os.environ.get("ECOVOLT_NODE_ID") or input("EcoVolt Node ID: ").strip() or socket.gethostname(),
+        "node_id": os.environ.get("ECOVOLT_NODE_ID") or ECOVOLT_NODE_ID or input("EcoVolt Node ID: ").strip() or socket.gethostname(),
         "hardware_type": ", ".join(part for part in [cpu, gpu, f"{round(psutil.virtual_memory().total / (1024 ** 3), 1)} GB RAM"] if part),
         "os": platform.platform(),
         "cpu_cores": psutil.cpu_count(logical=False),
@@ -102,7 +103,9 @@ def send_packet(token, hardware):
     }
     headers = {
         "Content-Type": "application/json",
-        "Authorization": "Bearer " + token
+        "Accept": "application/json",
+        "User-Agent": "EcoVolt-Monitoring-Agent/1.1",
+        "Authorization": "Bearer " + token.strip()
     }
     # Optional Vercel Preview protection bypass; keep the secret in the local environment only.
     vercel_bypass_secret = os.environ.get("ECOVOLT_VERCEL_BYPASS_SECRET", "").strip()
@@ -122,8 +125,14 @@ def send_packet(token, hardware):
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace")
         print("[EcoVolt] HTTP", error.code, "|", detail)
+        print("[EcoVolt] Response headers:", dict(error.headers.items()))
         if error.code in (401, 403):
-            raise SystemExit("Agent credential rejected. Generate a new token in the EcoVolt Script Hub.")
+            raise SystemExit("Agent credential rejected. Check that the node ID matches the Script Hub token.")
+        if error.code == 400:
+            raise SystemExit(
+                "Request rejected before telemetry was accepted. Check the endpoint and "
+                "request diagnostics above; no token rotation is needed for this response."
+            )
     except (urllib.error.URLError, TimeoutError) as error:
         print("[EcoVolt] Network error:", error)
 
