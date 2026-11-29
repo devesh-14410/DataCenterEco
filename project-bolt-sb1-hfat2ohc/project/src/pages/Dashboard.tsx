@@ -106,7 +106,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
       );
     }
 
-    const configuredEndpoint = `${window.location.origin}/api/telemetry`;
+    const configuredEndpoint = 'https://ecovoltofficial.in/api/telemetry';
     return source
       .replace('https://ecovoltofficial.in/api/telemetry', configuredEndpoint)
       .replace('ECOVOLT_NODE_ID = ""', `ECOVOLT_NODE_ID = ${JSON.stringify(agentNodeId.trim())}`);
