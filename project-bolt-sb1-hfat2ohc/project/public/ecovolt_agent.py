@@ -100,13 +100,19 @@ def send_packet(token, hardware):
         "facility_type": "compute_node",
         "metrics": read_metrics()
     }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + token
+    }
+    # Optional Vercel Preview protection bypass; keep the secret in the local environment only.
+    vercel_bypass_secret = os.environ.get("ECOVOLT_VERCEL_BYPASS_SECRET", "").strip()
+    if vercel_bypass_secret:
+        headers["x-vercel-protection-bypass"] = vercel_bypass_secret
+
     request = urllib.request.Request(
         ECOVOLT_ENDPOINT,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + token
-        },
+        headers=headers,
         method="POST"
     )
     try:
