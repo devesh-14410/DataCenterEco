@@ -94,6 +94,18 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
     const response = await fetch('/ecovolt_agent.py', { cache: 'no-store' });
     if (!response.ok) throw new Error('Unable to load the Python agent file.');
     const source = await response.text();
+    const requiredMarkers = [
+      'ECOVOLT_VERCEL_BYPASS_SECRET',
+      '"x-vercel-protection-bypass"',
+      'ECOVOLT_NODE_ID = ""',
+    ];
+    const missingMarkers = requiredMarkers.filter((marker) => !source.includes(marker));
+    if (missingMarkers.length > 0) {
+      throw new Error(
+        'The published telemetry agent template is outdated. Refresh this Preview deployment before downloading again.'
+      );
+    }
+
     const configuredEndpoint = `${window.location.origin}/api/telemetry`;
     return source
       .replace('https://ecovoltofficial.in/api/telemetry', configuredEndpoint)
@@ -635,7 +647,7 @@ function ApiView({ copyScript, downloadScript, copyState, copyLoading, logs, age
                 <button onClick={() => navigator.clipboard.writeText(agentToken)} className="btn-ghost mt-2 rounded-md px-2 py-1 text-xs">Copy token</button>
               </div>
             )}
-            <p className="text-xs text-ink-400">Download the script from this same environment: its API endpoint is configured to match this app URL. The node ID entered here must match the node ID used by the agent exactly. Generating a new token for this node invalidates its previous token.</p>
+            <p className="text-xs text-ink-400">The downloaded agent is configured for this environment and node ID. Protected Preview deployments may require a local Vercel automation bypass secret; it is read from the machine environment and is never embedded in the downloaded file. Production downloads do not need a Preview bypass secret. Generating a new token for this node invalidates its previous token.</p>
             <p className="text-xs text-ink-400">Keep the token private. Do not paste it into GitHub, screenshots, or support chats.</p>
             <p className="text-xs text-ink-400">Monitoring only: no hardware settings are changed. Unsupported GPU sensors are reported as unavailable, never simulated.</p>
           </div>
