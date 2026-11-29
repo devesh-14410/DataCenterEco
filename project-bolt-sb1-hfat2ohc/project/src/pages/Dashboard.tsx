@@ -7,7 +7,7 @@ import { supabase } from '@/lib/supabase';
 import type { DashboardView, LogPacket, Page } from '@/lib/types';
 import {
   Activity, BarChart3, Terminal, Zap, Gauge, Wind, DollarSign, Power, Copy, Check, Cpu, Server, AlertTriangle,
-  ShieldCheck, Users, Building2, TrendingUp, Cpu as CpuIcon,
+  ShieldCheck,
 } from 'lucide-react';
 
 const MAX_POINTS = 30;
@@ -635,84 +635,80 @@ function ApiView({ copyScript, downloadScript, copyState, logs, agentNodeId, set
   );
 }
 
-/* ---------- Admin Master Panel ---------- */
-const ADMIN_CLIENTS = [
-  { id: 'tx-compute-alpha', name: 'Texas Compute Alpha', gpus: 1200, power: 332, temp: 51, fan: 3550, ai: true, savings: 4520 },
-  { id: 'eu-munich-01', name: 'EuroNode Munich', gpus: 450, power: 318, temp: 50, fan: 3400, ai: true, savings: 1890 },
-  { id: 'nordic-green-01', name: 'Nordic Green Vault', gpus: 3200, power: 448, temp: 65, fan: 4300, ai: false, savings: 12400 },
-];
+/* ---------- Admin Master Panel: verified database telemetry only ---------- */
+type AdminTelemetryNode = {
+  node_id: string;
+  hardware_type: string | null;
+  metrics: Record<string, unknown>;
+  last_updated: string;
+  account_assigned: boolean;
+};
+
+function getNodeStatus(lastUpdated: string, now: number): 'LIVE' | 'STALE' | 'OFFLINE' {
+  const timestamp = new Date(lastUpdated).getTime();
+  if (!Number.isFinite(timestamp) || timestamp > now) return 'OFFLINE';
+  const age = now - timestamp;
+  if (age <= 10_000) return 'LIVE';
+  if (age <= 60_000) return 'STALE';
+  return 'OFFLINE';
+}
+
+function metricText(value: unknown, suffix = ''): string {
+  return typeof value === 'number' && Number.isFinite(value) ? `${value}${suffix}` : '—';
+}
 
 function AdminMasterPanel() {
-    const [telemetry, setTelemetry] = useState<any>(null);
-const [currentTime, setCurrentTime] = useState(Date.now());
+  const [nodes, setNodes] = useState<AdminTelemetryNode[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [currentTime, setCurrentTime] = useState(Date.now());
+  const [lastRefresh, setLastRefresh] = useState<string | null>(null);
+
   useEffect(() => {
     let active = true;
 
     const fetchTelemetry = async () => {
       try {
-        const { data: authData } = await supabase.auth.getSession();
+        const { data: authData, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
         const accessToken = authData.session?.access_token;
-        if (!accessToken) return;
+        if (!accessToken) throw new Error('Admin session expired. Please sign in again.');
 
         const response = await fetch('/api/telemetry', {
           cache: 'no-store',
-          headers: { Authorization: `Bearer ${accessToken}` }
+          headers: { Authorization: `Bearer ${accessToken}` },
         });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || `Telemetry API error: ${response.status}`);
 
-        if (!response.ok) {
-          throw new Error(`API Error: ${response.status}`);
+        if (active) {
+          setNodes(Array.isArray(result.nodes) ? result.nodes : []);
+          setError('');
+          setLastRefresh(new Date().toISOString());
+          setLoading(false);
         }
-
-        const data = await response.json();
-
-        if (active && data?.node_id && data?.metrics) {
-          setTelemetry(data);
+      } catch (err) {
+        if (active) {
+          setError(err instanceof Error ? err.message : 'Unable to load telemetry.');
+          setLoading(false);
         }
-      } catch (error) {
-        console.error('EcoVolt telemetry fetch failed:', error);
       }
     };
 
     fetchTelemetry();
-
-    const interval = window.setInterval(fetchTelemetry, 2000);
+    const poll = window.setInterval(fetchTelemetry, 5000);
+    const clock = window.setInterval(() => setCurrentTime(Date.now()), 1000);
 
     return () => {
       active = false;
-      window.clearInterval(interval);
+      window.clearInterval(poll);
+      window.clearInterval(clock);
     };
   }, []);
-  // Update current time every second
-useEffect(() => {
-  const timer = window.setInterval(() => {
-    setCurrentTime(Date.now());
-  }, 1000);
 
-  return () => window.clearInterval(timer);
-}, []);
-
-// Calculate telemetry freshness
-const lastUpdated = telemetry?.last_updated
-  ? new Date(telemetry.last_updated).getTime()
-  : NaN;
-
-const telemetryAge = currentTime - lastUpdated;
-
-// Determine node status
-const nodeStatus = !telemetry
-  ? 'OFFLINE'
-  : !Number.isFinite(lastUpdated) || telemetryAge < 0
-    ? 'OFFLINE'
-    : telemetryAge > 60000
-      ? 'OFFLINE'
-      : telemetryAge > 10000
-        ? 'STALE'
-        : 'LIVE';
-  
-  const totalGpus = ADMIN_CLIENTS.reduce((s, c) => s + c.gpus, 0);
-  const totalSavings = ADMIN_CLIENTS.reduce((s, c) => s + c.savings, 0);
-  const activeSyncs = ADMIN_CLIENTS.filter((c) => c.ai).length;
-  const totalPower = ADMIN_CLIENTS.reduce((s, c) => s + c.power, 0);
+  const liveNodes = nodes.filter((node) => getNodeStatus(node.last_updated, currentTime) === 'LIVE').length;
+  const staleNodes = nodes.filter((node) => getNodeStatus(node.last_updated, currentTime) === 'STALE').length;
+  const offlineNodes = nodes.length - liveNodes - staleNodes;
 
   return (
     <div className="fade-in space-y-5">
@@ -721,142 +717,92 @@ const nodeStatus = !telemetry
           <h1 className="flex items-center gap-2 text-xl font-bold text-ink-100">
             <ShieldCheck size={20} className="text-volt-500" /> Global Master Panel
           </h1>
-          <p className="text-sm text-ink-400">Founder / Super-Admin · all tenant clusters & unified savings</p>
+          <p className="text-sm text-ink-400">Founder / Super-Admin · verified telemetry across registered nodes</p>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-volt-500/40 bg-volt-500/10 px-3 py-1 text-xs text-volt-400">
-          <span className="h-1.5 w-1.5 rounded-full bg-volt-500 animate-blink" />{activeSyncs} demo AI syncs
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-ink-700 bg-ink-900/60 px-3 py-1 text-xs text-ink-300">
+          <span className={`h-1.5 w-1.5 rounded-full ${liveNodes > 0 ? 'bg-volt-500 animate-blink' : 'bg-ink-500'}`} />
+          {liveNodes} live nodes
         </span>
       </div>
-            {/* Connected Hardware Node */}
-      <div className="card-surface rounded-xl p-5">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="text-lg font-bold text-ink-100">Connected Hardware Node</h2>
-          <span className={`rounded-full px-3 py-1 text-xs font-semibold ${
-            nodeStatus === 'LIVE'
-              ? 'bg-volt-500/15 text-volt-400'
-              : nodeStatus === 'STALE'
-                ? 'bg-amber-500/15 text-amber-400'
-                : 'bg-red-500/15 text-red-400'
-          }`}>
-            {nodeStatus === 'LIVE' ? '● LIVE' : nodeStatus === 'STALE' ? '● STALE' : '● OFFLINE'}
+
+      {error && (
+        <div role="alert" className="rounded-lg border border-red-500/30 bg-red-500/5 p-3 text-sm text-red-300">
+          Telemetry could not be refreshed: {error}
+        </div>
+      )}
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <AdminStat icon={<Server size={18} />} label="Registered Telemetry Nodes" value={nodes.length.toLocaleString()} accent />
+        <AdminStat icon={<Activity size={18} />} label="Live Nodes" value={liveNodes.toLocaleString()} />
+        <AdminStat icon={<AlertTriangle size={18} />} label="Stale Nodes" value={staleNodes.toLocaleString()} />
+        <AdminStat icon={<Server size={18} />} label="Offline Nodes" value={offlineNodes.toLocaleString()} />
+      </div>
+
+      <section className="card-surface overflow-hidden rounded-xl">
+        <div className="flex flex-col gap-1 border-b border-ink-700/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-ink-100">Hardware telemetry by node</h2>
+            <p className="text-xs text-ink-400">Latest stored measurement per node · refreshes every 5 seconds</p>
+          </div>
+          <span className="text-xs text-ink-400">
+            {lastRefresh ? `Refreshed ${new Date(lastRefresh).toLocaleTimeString()}` : 'Waiting for first refresh'}
           </span>
         </div>
 
-        {telemetry?.metrics ? (
-          <>
-            <p className="mt-3 text-sm text-ink-300">{telemetry.node_id}</p>
-            <p className="text-xs text-ink-400">{telemetry.hardware_type ?? 'Hardware details unavailable'}</p>
-
-            <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <div>
-                <p className="text-xs text-ink-400">CPU Utilization</p>
-                <p className="text-2xl font-bold text-volt-400">{telemetry.metrics.cpu_utilization_percent ?? 'N/A'}%</p>
-              </div>
-              <div>
-                <p className="text-xs text-ink-400">RAM Utilization</p>
-                <p className="text-2xl font-bold text-volt-400">{telemetry.metrics.ram_utilization_percent ?? 'N/A'}%</p>
-              </div>
-              <div>
-                <p className="text-xs text-ink-400">GPU Temperature</p>
-                <p className="text-2xl font-bold text-amber-400">{telemetry.metrics.gpu_temperature_celsius ?? 'N/A'}°C</p>
-              </div>
-              <div>
-                <p className="text-xs text-ink-400">GPU Utilization</p>
-                <p className="text-2xl font-bold text-volt-400">{telemetry.metrics.gpu_utilization_percent ?? 'N/A'}%</p>
-              </div>
-              <div>
-                <p className="text-xs text-ink-400">GPU Memory Utilization</p>
-                <p className="text-2xl font-bold text-purple-400">{telemetry.metrics.vram_utilization_percent ?? 'N/A'}%</p>
-              </div>
-              <div>
-                <p className="text-xs text-ink-400">GPU Power Draw</p>
-                <p className="text-2xl font-bold text-green-400">{telemetry.metrics.gpu_power_draw_watts ?? 'N/A'} W</p>
-              </div>
-            </div>
-
-            <p className="mt-5 text-xs text-ink-400">
-              Last Updated: {telemetry.last_updated
-                ? new Date(telemetry.last_updated).toLocaleString()
-                : 'N/A'}
-            </p>
-          </>
-        ) : (
-          <p className="mt-4 text-sm text-ink-400">
-            Waiting for hardware telemetry. Start the EcoVolt Integration Agent to connect your system.
-          </p>
-        )}
-      </div>
-
-      {/* Unified counters */}
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-        <AdminStat icon={<CpuIcon size={18} />} label="Total GPUs Synced" value={totalGpus.toLocaleString()} accent />
-        <AdminStat icon={<DollarSign size={18} />} label="Unified Savings (MTD)" value={`${totalSavings.toLocaleString()}`} accent />
-        <AdminStat icon={<TrendingUp size={18} />} label="Aggregate Power" value={`${totalPower.toLocaleString()} kW`} />
-        <AdminStat icon={<Building2 size={18} />} label="Tenant Clusters" value={`${ADMIN_CLIENTS.length}`} />
-      </div>
-
-      {/* Client cluster table */}
-      <div className="card-surface overflow-hidden rounded-xl">
-        <div className="flex items-center justify-between border-b border-ink-700/60 px-4 py-3">
-          <div className="flex items-center gap-2 text-sm text-ink-200">
-            <Users size={15} className="text-volt-500" /> Active Client Data Center Syncs
+        {loading ? (
+          <p className="p-5 text-sm text-ink-400">Loading verified telemetry…</p>
+        ) : nodes.length === 0 ? (
+          <div className="p-5">
+            <p className="text-sm font-medium text-ink-200">No telemetry records found.</p>
+            <p className="mt-1 text-xs text-ink-400">When a customer agent sends its first authenticated reading, that node will appear here. No demo clients or estimated values are shown.</p>
           </div>
-          <span className="text-xs text-ink-400">DEMO DATA — NOT LIVE CUSTOMER TELEMETRY</span>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-ink-700/60 text-xs uppercase tracking-wider text-ink-400">
-              <tr>
-                <th className="px-4 py-2.5 font-medium">Cluster</th>
-                <th className="px-4 py-2.5 font-medium">Client</th>
-                <th className="px-4 py-2.5 font-medium">GPUs</th>
-                <th className="px-4 py-2.5 font-medium">Power</th>
-                <th className="px-4 py-2.5 font-medium">Temp</th>
-                <th className="px-4 py-2.5 font-medium">Fan</th>
-                <th className="px-4 py-2.5 font-medium">AI</th>
-                <th className="px-4 py-2.5 font-medium">Saved</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ADMIN_CLIENTS.map((c) => (
-                <tr key={c.id} className="border-b border-ink-700/40 last:border-0 hover:bg-ink-800/30">
-                  <td className="px-4 py-3 font-mono text-xs text-volt-400">{c.id}</td>
-                  <td className="px-4 py-3 text-ink-100">{c.name}</td>
-                  <td className="px-4 py-3 tabular-nums text-ink-200">{c.gpus.toLocaleString()}</td>
-                  <td className="px-4 py-3 tabular-nums text-ink-200">{c.power} kW</td>
-                  <td className="px-4 py-3 tabular-nums text-ink-200">{c.temp}°C</td>
-                  <td className="px-4 py-3 tabular-nums text-ink-200">{c.fan.toLocaleString()} RPM</td>
-                  <td className="px-4 py-3">
-                    {c.ai ? (
-                      <span className="rounded-full bg-volt-500/15 px-2 py-0.5 text-xs text-volt-400">active</span>
-                    ) : (
-                      <span className="rounded-full bg-ink-700/60 px-2 py-0.5 text-xs text-ink-400">baseline</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 tabular-nums text-volt-400">${c.savings.toLocaleString()}</td>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[920px] text-left text-sm">
+              <thead className="border-b border-ink-700/60 text-xs uppercase tracking-wider text-ink-400">
+                <tr>
+                  <th className="px-4 py-3 font-medium">Node</th>
+                  <th className="px-4 py-3 font-medium">Hardware</th>
+                  <th className="px-4 py-3 font-medium">CPU</th>
+                  <th className="px-4 py-3 font-medium">RAM</th>
+                  <th className="px-4 py-3 font-medium">GPU Temp</th>
+                  <th className="px-4 py-3 font-medium">GPU Engine</th>
+                  <th className="px-4 py-3 font-medium">Account</th>
+                  <th className="px-4 py-3 font-medium">Last Seen</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+              </thead>
+              <tbody>
+                {nodes.map((node) => {
+                  const status = getNodeStatus(node.last_updated, currentTime);
+                  const statusClass = status === 'LIVE'
+                    ? 'bg-volt-500/15 text-volt-400'
+                    : status === 'STALE'
+                      ? 'bg-amber-500/15 text-amber-400'
+                      : 'bg-red-500/10 text-red-400';
+                  return (
+                    <tr key={node.node_id} className="border-b border-ink-700/40 last:border-0 hover:bg-ink-800/30">
+                      <td className="px-4 py-3 font-mono text-xs text-volt-400">{node.node_id}</td>
+                      <td className="max-w-[220px] px-4 py-3 text-xs text-ink-300">{node.hardware_type || 'Not reported'}</td>
+                      <td className="px-4 py-3 tabular-nums text-ink-200">{metricText(node.metrics?.cpu_utilization_percent, '%')}</td>
+                      <td className="px-4 py-3 tabular-nums text-ink-200">{metricText(node.metrics?.ram_utilization_percent, '%')}</td>
+                      <td className="px-4 py-3 tabular-nums text-ink-200">{metricText(node.metrics?.gpu_temperature_celsius, '°C')}</td>
+                      <td className="px-4 py-3 tabular-nums text-ink-200">{metricText(node.metrics?.gpu_engine_peak_utilization_percent ?? node.metrics?.gpu_utilization_percent, '%')}</td>
+                      <td className="px-4 py-3 text-xs text-ink-300">{node.account_assigned ? 'Assigned' : 'Unassigned legacy'}</td>
+                      <td className="px-4 py-3 text-xs text-ink-300">{new Date(node.last_updated).toLocaleString()}</td>
+                      <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${statusClass}`}>{status}</span></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
-      {/* Aggregate power trend */}
-      <div className="card-surface rounded-xl p-5">
-        <div className="flex items-center gap-2 text-sm text-ink-200">
-          <BarChart3 size={15} className="text-volt-500" /> Aggregate Power Across All Clusters (simulated)
-        </div>
-        <div className="mt-4">
-          <LiveChart
-            data={Array.from({ length: 30 }, (_, i) => ({ label: `t${i}`, value: 4800 + Math.sin(i / 3) * 120 }))}
-            color="#22c55e"
-            unit="kW"
-            height={200}
-            min={4500}
-            max={5200}
-          />
-        </div>
-      </div>
+      <p className="text-xs text-ink-500">
+        Only values stored in telemetry_readings are displayed. GPU counts, facility power, cooling energy, AI activity and savings are not inferred from CPU/RAM telemetry.
+      </p>
     </div>
   );
 }
