@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LogoLockup } from '@/components/Logo';
 import { LiveChart, type ChartPoint } from '@/components/LiveChart';
 import { Blockwall } from '@/components/Blockwall';
@@ -9,10 +9,6 @@ import {
   Activity, BarChart3, Terminal, Zap, Gauge, Wind, DollarSign, Power, Copy, Check, Cpu, Server, AlertTriangle,
   ShieldCheck, CheckCircle2, CircleAlert, Database, RefreshCw,
 } from 'lucide-react';
-
-const MAX_POINTS = 30;
-
-
 
 export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
   const { session, isTrialExpired, role } = useAuth();
