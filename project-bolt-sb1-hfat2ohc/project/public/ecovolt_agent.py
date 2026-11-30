@@ -250,7 +250,6 @@ def uninstall():
     try:
         TOKEN_FILE.unlink(missing_ok=True)
         (APP_DIR / "node-id.txt").unlink(missing_ok=True)
-        APP_SCRIPT.unlink(missing_ok=True)
     except OSError:
         logging.exception("Could not remove local credential file")
         raise
