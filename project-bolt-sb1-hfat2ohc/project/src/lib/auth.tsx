@@ -22,9 +22,10 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 function mapSession(authSession: SupabaseSession): Session {
   const authUser = authSession.user;
   const role: Role = authUser.app_metadata?.role === 'admin' ? 'admin' : 'client';
-  const started = authUser.user_metadata?.trial_started_date ?? authUser.created_at;
-  const expires = authUser.user_metadata?.trial_expired_date ??
-    new Date(new Date(started).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  // Trial dates are derived from the server-managed Auth creation timestamp.
+  // user_metadata is user-editable and must never control access or billing state.
+  const started = authUser.created_at;
+  const expires = new Date(new Date(authUser.created_at).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
   return {
     user: {

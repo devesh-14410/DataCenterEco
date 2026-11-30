@@ -46,3 +46,10 @@ revoke all on public.device_onboarding_events from anon, authenticated;
 grant all on public.device_onboarding to service_role;
 grant all on public.device_onboarding_events to service_role;
 grant usage, select on sequence public.device_onboarding_events_id_seq to service_role;
+
+-- These SECURITY DEFINER functions are invoked by database triggers, not by clients.
+-- Remove default PUBLIC RPC execution while preserving the existing trigger bindings.
+revoke execute on function public.create_customer_account_for_auth_user()
+  from public, anon, authenticated;
+revoke execute on function public.rls_auto_enable()
+  from public, anon, authenticated;
