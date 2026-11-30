@@ -283,8 +283,13 @@ def setup_window():
         try:
             APP_DIR.mkdir(parents=True, exist_ok=True)
             source_exe = Path(sys.executable)
-            if source_exe.resolve() != APP_EXE.resolve():
+            if not APP_EXE.exists() and source_exe.resolve() != APP_EXE.resolve():
                 shutil.copy2(source_exe, APP_EXE)
+            subprocess.run(
+                ["schtasks", "/End", "/TN", TASK_NAME],
+                check=False, capture_output=True, text=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
             encrypted = dpapi_protect(token.encode("utf-8"))
             old_value = TOKEN_FILE.read_bytes() if TOKEN_FILE.exists() else None
             TOKEN_FILE.write_bytes(encrypted)
