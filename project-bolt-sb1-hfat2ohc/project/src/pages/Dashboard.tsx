@@ -95,8 +95,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
     if (!response.ok) throw new Error('Unable to load the Python agent file.');
     const source = await response.text();
     const requiredMarkers = [
-      'ECOVOLT_VERCEL_BYPASS_SECRET',
-      '"x-vercel-protection-bypass"',
+      'ECOVOLT_ENDPOINT = os.environ.get("ECOVOLT_ENDPOINT", "https://ecovoltofficial.in/api/telemetry")',
       'ECOVOLT_NODE_ID = ""',
     ];
     const missingMarkers = requiredMarkers.filter((marker) => !source.includes(marker));
@@ -106,10 +105,12 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
       );
     }
 
-    const configuredEndpoint = `${window.location.origin}/api/telemetry`;
-    return source
-      .replace('https://ecovoltofficial.in/api/telemetry', configuredEndpoint)
-      .replace('ECOVOLT_NODE_ID = ""', `ECOVOLT_NODE_ID = ${JSON.stringify(agentNodeId.trim())}`);
+    // Hardware agents always use the public production custom domain.
+    // Never embed a protected Preview deployment URL in a customer agent.
+    return source.replace(
+      'ECOVOLT_NODE_ID = ""',
+      `ECOVOLT_NODE_ID = ${JSON.stringify(agentNodeId.trim())}`
+    );
   }
 
   async function copyScript() {
@@ -773,7 +774,7 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
                 <p className="text-xs font-semibold text-volt-400">Agent download started — check your browser Downloads</p>
                 <p className="mt-1 text-xs text-ink-300">{startCommandCopied ? 'PowerShell start command copied. Open PowerShell and paste it.' : 'Open PowerShell in your Downloads folder and run the start command shown below.'}</p>
                 <code className="mt-2 block break-all text-[11px] text-ink-200">{'Set-Location "$env:USERPROFILE\\Downloads"; python -m pip install --user psutil; if ($?) { python .\\ecovolt_agent.py }'}</code>
-                <p className="mt-2 text-[11px] text-ink-500">When prompted, paste the private node credential into the local terminal. If this is a protected Preview, a locally configured Vercel bypass secret may also be required. Preview and Production share the same Supabase database in this project.</p>
+                <p className="mt-2 text-[11px] text-ink-500">When prompted, paste the private node credential into the local terminal. The agent always sends telemetry to EcoVolt's stable production API domain, not a protected Preview URL, so customer devices do not need a Vercel bypass secret. Preview and Production currently share the same Supabase database in this project.</p>
               </div>
             )}
           </div>
