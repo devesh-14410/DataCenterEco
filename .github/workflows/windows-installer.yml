@@ -1,0 +1,41 @@
+name: Build EcoVolt Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/windows-one-click-installer
+    paths:
+      - "project-bolt-sb1-hfat2ohc/project/public/ecovolt_agent.py"
+      - "project-bolt-sb1-hfat2ohc/project/requirements-windows-installer.txt"
+      - ".github/workflows/windows-installer.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        working-directory: project-bolt-sb1-hfat2ohc/project
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-windows-installer.txt
+      - name: Build Windows executable
+        working-directory: project-bolt-sb1-hfat2ohc/project
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name EcoVoltAgent --collect-all psutil public/ecovolt_agent.py
+      - name: Upload installer executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: EcoVolt-Windows-Installer
+          path: project-bolt-sb1-hfat2ohc/project/dist/EcoVoltAgent.exe
+          if-no-files-found: error
+          retention-days: 14
