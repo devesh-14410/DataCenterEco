@@ -292,22 +292,24 @@ def setup_window():
             return
         try:
             APP_DIR.mkdir(parents=True, exist_ok=True)
-            if getattr(sys, "frozen", False):
-                source_exe = Path(sys.executable)
-                if not APP_EXE.exists() and source_exe.resolve() != APP_EXE.resolve():
-                    shutil.copy2(source_exe, APP_EXE)
-            else:
-                source_script = Path(__file__).resolve()
-                if not APP_SCRIPT.exists() and source_script != APP_SCRIPT.resolve():
-                    shutil.copy2(source_script, APP_SCRIPT)
             subprocess.run(
                 ["schtasks", "/End", "/TN", TASK_NAME],
                 check=False, capture_output=True, text=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
             )
+            if getattr(sys, "frozen", False):
+                source_exe = Path(sys.executable)
+                if source_exe.resolve() != APP_EXE.resolve():
+                    shutil.copy2(source_exe, APP_EXE)
+            else:
+                source_script = Path(__file__).resolve()
+                if source_script != APP_SCRIPT.resolve():
+                    shutil.copy2(source_script, APP_SCRIPT)
             encrypted = dpapi_protect(token.encode("utf-8"))
             old_value = TOKEN_FILE.read_bytes() if TOKEN_FILE.exists() else None
-            TOKEN_FILE.write_bytes(encrypted)
+            temporary_token_file = TOKEN_FILE.with_suffix(".tmp")
+            temporary_token_file.write_bytes(encrypted)
+            temporary_token_file.replace(TOKEN_FILE)
             try:
                 (APP_DIR / "node-id.txt").write_text(node_id, encoding="utf-8")
                 install_task()
