@@ -25,6 +25,7 @@ TOKEN_FILE = APP_DIR / "agent-token.bin"
 LOG_FILE = APP_DIR / "agent.log"
 TASK_NAME = "EcoVoltCustomerTelemetry"
 APP_EXE = APP_DIR / "EcoVoltAgent.exe"
+APP_SCRIPT = APP_DIR / "ecovolt_agent.py"
 
 
 def configure_logging():
@@ -213,7 +214,10 @@ def send_packet(token, hardware):
 
 
 def install_task():
-    command = f'"{APP_EXE}" --run'
+    if getattr(sys, "frozen", False):
+        command = f'"{APP_EXE}" --run'
+    else:
+        command = f'"{sys.executable}" "{APP_SCRIPT}" --run'
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     subprocess.run(
         ["schtasks", "/Create", "/TN", TASK_NAME, "/SC", "ONLOGON",
@@ -242,6 +246,7 @@ def uninstall():
     try:
         TOKEN_FILE.unlink(missing_ok=True)
         (APP_DIR / "node-id.txt").unlink(missing_ok=True)
+        APP_SCRIPT.unlink(missing_ok=True)
     except OSError:
         logging.exception("Could not remove local credential file")
         raise
@@ -287,9 +292,14 @@ def setup_window():
             return
         try:
             APP_DIR.mkdir(parents=True, exist_ok=True)
-            source_exe = Path(sys.executable)
-            if not APP_EXE.exists() and source_exe.resolve() != APP_EXE.resolve():
-                shutil.copy2(source_exe, APP_EXE)
+            if getattr(sys, "frozen", False):
+                source_exe = Path(sys.executable)
+                if not APP_EXE.exists() and source_exe.resolve() != APP_EXE.resolve():
+                    shutil.copy2(source_exe, APP_EXE)
+            else:
+                source_script = Path(__file__).resolve()
+                if not APP_SCRIPT.exists() and source_script != APP_SCRIPT.resolve():
+                    shutil.copy2(source_script, APP_SCRIPT)
             subprocess.run(
                 ["schtasks", "/End", "/TN", TASK_NAME],
                 check=False, capture_output=True, text=True,
