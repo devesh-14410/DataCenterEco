@@ -50,7 +50,13 @@ def dpapi_protect(plaintext):
     source, keepalive = _blob(plaintext)
     output = DATA_BLOB()
     crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
-    if not crypt32.CryptProtectData(
+    protect = crypt32.CryptProtectData
+    protect.argtypes = [
+        ctypes.POINTER(DATA_BLOB), wintypes.LPCWSTR, ctypes.POINTER(DATA_BLOB),
+        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DATA_BLOB)
+    ]
+    protect.restype = wintypes.BOOL
+    if not protect(
         ctypes.byref(source), "EcoVolt device credential", None, None, None, 0,
         ctypes.byref(output)
     ):
@@ -58,7 +64,10 @@ def dpapi_protect(plaintext):
     try:
         return ctypes.string_at(output.pbData, output.cbData)
     finally:
-        ctypes.WinDLL("kernel32", use_last_error=True).LocalFree(output.pbData)
+        local_free = ctypes.WinDLL("kernel32", use_last_error=True).LocalFree
+        local_free.argtypes = [ctypes.c_void_p]
+        local_free.restype = ctypes.c_void_p
+        local_free(ctypes.cast(output.pbData, ctypes.c_void_p))
 
 
 def dpapi_unprotect(ciphertext):
@@ -67,14 +76,24 @@ def dpapi_unprotect(ciphertext):
     source, keepalive = _blob(ciphertext)
     output = DATA_BLOB()
     crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
-    if not crypt32.CryptUnprotectData(
+    unprotect = crypt32.CryptUnprotectData
+    unprotect.argtypes = [
+        ctypes.POINTER(DATA_BLOB), ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(DATA_BLOB), ctypes.c_void_p, ctypes.c_void_p,
+        wintypes.DWORD, ctypes.POINTER(DATA_BLOB)
+    ]
+    unprotect.restype = wintypes.BOOL
+    if not unprotect(
         ctypes.byref(source), None, None, None, None, 0, ctypes.byref(output)
     ):
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         return ctypes.string_at(output.pbData, output.cbData).decode("utf-8")
     finally:
-        ctypes.WinDLL("kernel32", use_last_error=True).LocalFree(output.pbData)
+        local_free = ctypes.WinDLL("kernel32", use_last_error=True).LocalFree
+        local_free.argtypes = [ctypes.c_void_p]
+        local_free.restype = ctypes.c_void_p
+        local_free(ctypes.cast(output.pbData, ctypes.c_void_p))
 
 
 def run_powershell(command):
@@ -203,13 +222,21 @@ def install_task():
 
 
 def uninstall():
-    subprocess.run(
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    deletion = subprocess.run(
         ["schtasks", "/Delete", "/TN", TASK_NAME, "/F"],
-        check=False, capture_output=True, text=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        check=False, capture_output=True, text=True, creationflags=flags
     )
+    if deletion.returncode != 0:
+        query = subprocess.run(
+            ["schtasks", "/Query", "/TN", TASK_NAME],
+            check=False, capture_output=True, text=True, creationflags=flags
+        )
+        if query.returncode == 0:
+            raise RuntimeError("Windows could not remove the EcoVolt scheduled task.")
     try:
         TOKEN_FILE.unlink(missing_ok=True)
+        (APP_DIR / "node-id.txt").unlink(missing_ok=True)
     except OSError:
         logging.exception("Could not remove local credential file")
         raise
