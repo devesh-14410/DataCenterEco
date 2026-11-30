@@ -26,5 +26,7 @@ Use **Disconnect** in the setup window to remove the scheduled task and encrypte
 - DPAPI data is tied to the Windows user profile that installed it. The scheduled task must run as that same user.
 - A token is shown only once by the dashboard credential flow. Keep it private; never paste it into support chats or commit it to Git.
 - Preview builds are not code-signed. A production release should be signed and tested on clean Windows 10/11 machines before customer distribution.
+- The agent always sends its bearer token to the fixed HTTPS EcoVolt telemetry endpoint; an environment variable cannot redirect the credential to another host.
+- Device credentials can be revoked from the authenticated dashboard. Revocation is enforced by the telemetry API through the credential's `revoked_at` state.
 - GPU temperature, full GPU utilization, VRAM percentage, and GPU power remain null unless a supported sensor integration is implemented. The agent must not invent readings.
 - Network outages are retried on the next telemetry interval. HTTP 400/401/403 errors are recorded in %LOCALAPPDATA%\EcoVolt\agent.log.
