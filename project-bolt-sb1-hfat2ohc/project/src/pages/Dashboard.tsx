@@ -194,7 +194,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Unable to revoke device credential.');
       setAgentToken('');
-      setTokenError('Server credential revoked. Remove the local scheduled task on the Windows device using Disconnect.');
+      window.alert('Server credential revoked. Remove the local scheduled task on the Windows device using Disconnect.');
     } catch (error) {
       setTokenError(error instanceof Error ? error.message : 'Unable to revoke device credential.');
     } finally {
