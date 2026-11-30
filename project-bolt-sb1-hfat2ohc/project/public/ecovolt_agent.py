@@ -190,11 +190,15 @@ def send_packet(token, hardware):
 
 def install_task():
     command = f'"{APP_EXE}" --run'
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     subprocess.run(
         ["schtasks", "/Create", "/TN", TASK_NAME, "/SC", "ONLOGON",
          "/TR", command, "/RL", "LIMITED", "/F"],
-        check=True, capture_output=True, text=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        check=True, capture_output=True, text=True, creationflags=flags
+    )
+    subprocess.run(
+        ["schtasks", "/Run", "/TN", TASK_NAME],
+        check=True, capture_output=True, text=True, creationflags=flags
     )
 
 
