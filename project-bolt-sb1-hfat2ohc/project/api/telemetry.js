@@ -134,7 +134,7 @@ export default async function handler(req, res) {
 
     if (
       typeof body.node_id !== "string" || !body.node_id.trim() ||
-      body.node_id.trim().length > 128 || /[\\x00-\\x1f]/.test(body.node_id) ||
+      body.node_id.trim().length > 128 || /[\x00-\x1f]/.test(body.node_id) ||
       !body.metrics || typeof body.metrics !== "object" || Array.isArray(body.metrics) ||
       Object.keys(body.metrics).length > 64
     ) {
