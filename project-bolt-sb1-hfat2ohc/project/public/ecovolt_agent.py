@@ -272,6 +272,7 @@ def setup_window():
     form.pack(fill="x", padx=30)
     tk.Label(form, text="Device / Node ID", fg="white", bg="#101820").pack(anchor="w")
     node_entry = tk.Entry(form, font=("Segoe UI", 10))
+    node_entry.insert(0, os.environ.get("ECOVOLT_NODE_ID") or ECOVOLT_NODE_ID)
     node_entry.pack(fill="x", pady=(4, 12), ipady=5)
     tk.Label(form, text="One-time device token", fg="white", bg="#101820").pack(anchor="w")
     token_entry = tk.Entry(form, show="•", font=("Segoe UI", 10))
