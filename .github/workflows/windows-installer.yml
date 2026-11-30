@@ -32,10 +32,16 @@ jobs:
         working-directory: project-bolt-sb1-hfat2ohc/project
         run: |
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name EcoVoltAgent --collect-all psutil public/ecovolt_agent.py
-      - name: Upload installer executable
+      - name: Generate and print SHA-256 checksum
+        working-directory: project-bolt-sb1-hfat2ohc/project
+        run: |
+          python -c "import hashlib,pathlib; p=pathlib.Path('dist/EcoVoltAgent.exe'); digest=hashlib.sha256(p.read_bytes()).hexdigest(); pathlib.Path('dist/EcoVoltAgent.exe.sha256').write_text(f'{digest}  {p.name}\n', encoding='ascii'); print(f'SHA256 {p.name}: {digest}')"
+      - name: Upload installer and checksum
         uses: actions/upload-artifact@v4
         with:
           name: EcoVolt-Windows-Installer
-          path: project-bolt-sb1-hfat2ohc/project/dist/EcoVoltAgent.exe
+          path: |
+            project-bolt-sb1-hfat2ohc/project/dist/EcoVoltAgent.exe
+            project-bolt-sb1-hfat2ohc/project/dist/EcoVoltAgent.exe.sha256
           if-no-files-found: error
           retention-days: 14
