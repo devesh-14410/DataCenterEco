@@ -46,12 +46,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
-    supabase.auth.getSession().then(({ data, error }) => {
-      if (!mounted) return;
-      if (error) console.error('Session restore failed:', error.message);
-      setAuthSession(data.session);
-      setLoading(false);
-    });
+    // Never leave the entire application on a blank screen if session restoration
+    // is slow or fails. The auth listener can still restore a session afterward.
+    const sessionTimeout = window.setTimeout(() => {
+      if (mounted) {
+        console.warn('Session restore timed out; continuing in signed-out mode.');
+        setLoading(false);
+      }
+    }, 8000);
+
+    supabase.auth.getSession()
+      .then(({ data, error }) => {
+        if (!mounted) return;
+        if (error) console.error('Session restore failed:', error.message);
+        setAuthSession(data.session);
+        setLoading(false);
+      })
+      .catch((error: unknown) => {
+        if (!mounted) return;
+        console.error('Session restore failed:', error);
+        setAuthSession(null);
+        setLoading(false);
+      })
+      .finally(() => window.clearTimeout(sessionTimeout));
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       setAuthSession(nextSession);
@@ -120,7 +137,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   if (loading) {
-    return <div className="min-h-screen" aria-label="Restoring secure session" />;
+    return (
+      <div
+        className="flex min-h-screen items-center justify-center bg-ink-950 px-6 text-ink-100"
+        role="status"
+        aria-live="polite"
+      >
+        <div className="flex flex-col items-center gap-4 text-center">
+          <div className="h-10 w-10 animate-spin rounded-full border-2 border-volt-500/20 border-t-volt-500" />
+          <div>
+            <p className="text-sm font-semibold">Loading EcoVolt AI</p>
+            <p className="mt-1 text-xs text-ink-400">Restoring your secure session…</p>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
