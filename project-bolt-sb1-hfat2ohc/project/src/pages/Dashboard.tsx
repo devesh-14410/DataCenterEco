@@ -3,47 +3,16 @@ import { LogoLockup } from '@/components/Logo';
 import { LiveChart, type ChartPoint } from '@/components/LiveChart';
 import { Blockwall } from '@/components/Blockwall';
 import { useAuth } from '@/lib/auth';
+import { supabase } from '@/lib/supabase';
 import type { DashboardView, LogPacket, Page } from '@/lib/types';
 import {
   Activity, BarChart3, Terminal, Zap, Gauge, Wind, DollarSign, Power, Copy, Check, Cpu, Server, AlertTriangle,
-  ShieldCheck, Users, Building2, TrendingUp, Cpu as CpuIcon,
+  ShieldCheck, CheckCircle2, CircleAlert, Database, RefreshCw,
 } from 'lucide-react';
 
 const MAX_POINTS = 30;
 
-const PYTHON_SCRIPT = `#!/usr/bin/env python3
-"""EcoVolt AI — signed telemetry client. Stream rack metrics to the agent."""
-import json, time, socket, hmac, hashlib, random
 
-ECOVOLT_ENDPOINT = "agent.ecovolt.ai"
-ECOVOLT_PORT = 443
-SECRET = "your-ed25519-shared-secret"
-
-def sign(payload: str) -> str:
-    return hmac.new(SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
-
-def read_sensors():
-    return {
-        "status": "success",
-        "gpu_temp": round(random.uniform(58, 72), 2),
-        "power_usage": round(random.uniform(330, 460), 2),
-        "fan_speed": round(random.uniform(3000, 5200), 1),
-    }
-
-def main():
-    while True:
-        packet = read_sensors()
-        body = json.dumps(packet)
-        signature = sign(body)
-        print(f"[ecovolt] tx -> {body}  sig={signature[:16]}...")
-        # sock = socket.create_connection((ECOVOLT_ENDPOINT, ECOVOLT_PORT))
-        # sock.sendall(body.encode())
-        # sock.close()
-        time.sleep(5)
-
-if __name__ == "__main__":
-    main()
-`;
 
 export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
   const { session, isTrialExpired, role } = useAuth();
@@ -68,6 +37,11 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
   const [logs, setLogs] = useState<LogPacket[]>([]);
   const [savings, setSavings] = useState(0);
   const [copyState, setCopyState] = useState(false);
+  const [copyLoading, setCopyLoading] = useState(false);
+  const [agentNodeId, setAgentNodeId] = useState('Devesh-HP-Omen-Hybrid-Node');
+  const [agentToken, setAgentToken] = useState('');
+  const [tokenLoading, setTokenLoading] = useState(false);
+  const [tokenError, setTokenError] = useState('');
 
   const tick = useRef(0);
   const savingsRef = useRef(0);
@@ -116,11 +90,93 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
     setSavings(0);
   }
 
-  function copyScript() {
-    navigator.clipboard?.writeText(PYTHON_SCRIPT).then(() => {
+  async function getConfiguredAgentScript() {
+    const response = await fetch('/ecovolt_agent.py', { cache: 'no-store' });
+    if (!response.ok) throw new Error('Unable to load the Python agent file.');
+    const source = await response.text();
+    const requiredMarkers = [
+      'ECOVOLT_ENDPOINT = os.environ.get("ECOVOLT_ENDPOINT", "https://ecovoltofficial.in/api/telemetry")',
+      'ECOVOLT_NODE_ID = ""',
+    ];
+    const missingMarkers = requiredMarkers.filter((marker) => !source.includes(marker));
+    if (missingMarkers.length > 0) {
+      throw new Error(
+        'The published telemetry agent template is outdated. Refresh this Preview deployment before downloading again.'
+      );
+    }
+
+    // Hardware agents always use the public production custom domain.
+    // Never embed a protected Preview deployment URL in a customer agent.
+    return source.replace(
+      'ECOVOLT_NODE_ID = ""',
+      `ECOVOLT_NODE_ID = ${JSON.stringify(agentNodeId.trim())}`
+    );
+  }
+
+  async function copyScript() {
+    if (copyLoading) return;
+    setCopyLoading(true);
+    setCopyState(false);
+    setTokenError('');
+    try {
+      const script = await getConfiguredAgentScript();
+      await navigator.clipboard.writeText(script);
       setCopyState(true);
-      setTimeout(() => setCopyState(false), 1600);
-    });
+      window.setTimeout(() => setCopyState(false), 1800);
+    } catch (error) {
+      setTokenError(error instanceof Error ? error.message : 'Unable to copy agent script.');
+    } finally {
+      setCopyLoading(false);
+    }
+  }
+
+  async function downloadScript(): Promise<string | null> {
+    try {
+      const script = await getConfiguredAgentScript();
+      const safeNodeId = agentNodeId.trim().replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) || 'device';
+      const timestamp = Date.now().toString(36);
+      const fileName = `ecovolt_agent_${safeNodeId}_${timestamp}.py`;
+      const blob = new Blob([script], { type: 'text/x-python;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return fileName;
+    } catch (error) {
+      setTokenError(error instanceof Error ? error.message : 'Unable to download agent script.');
+      return null;
+    }
+  }
+
+  async function generateAgentToken() {
+    setTokenLoading(true);
+    setTokenError('');
+    setAgentToken('');
+    try {
+      const { data: authData } = await supabase.auth.getSession();
+      const accessToken = authData.session?.access_token;
+      if (!accessToken) throw new Error('Please sign in again before generating an agent token.');
+
+      const response = await fetch('/api/agent-credentials', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ node_id: agentNodeId.trim() }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to generate agent token.');
+      setAgentToken(result.agent_token);
+    } catch (error) {
+      setTokenError(error instanceof Error ? error.message : 'Unable to generate agent token.');
+    } finally {
+      setTokenLoading(false);
+    }
   }
 
   return (
@@ -135,13 +191,11 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
           {isAdmin && (
             <NavItem id="master" current={view} onClick={setView} icon={<ShieldCheck size={16} />} label="Global Master Panel" />
           )}
-          {!isAdmin && (
-            <>
-              <NavItem id="live" current={view} onClick={setView} icon={<Activity size={16} />} label="Live Infrastructure" />
-              <NavItem id="analytics" current={view} onClick={setView} icon={<BarChart3 size={16} />} label="Energy Savings Analytics" />
-              <NavItem id="api" current={view} onClick={setView} icon={<Terminal size={16} />} label="API & Script Hub" />
-            </>
-          )}
+          <>
+            <NavItem id="live" current={view} onClick={setView} icon={<Activity size={16} />} label="My Customer Workspace" />
+            <NavItem id="analytics" current={view} onClick={setView} icon={<BarChart3 size={16} />} label="Energy & Performance Analytics" />
+            <NavItem id="api" current={view} onClick={setView} icon={<Terminal size={16} />} label="API & Script Hub" />
+          </>
         </nav>
         <div className="px-3">
           <div className="divider mb-4" />
@@ -157,8 +211,8 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
               </>
             ) : (
               <>
-                <p className="mt-1 text-sm font-semibold text-ink-100">us-east-hyperscale-01</p>
-                <p className="mt-1 text-xs text-volt-400">1,248 GPUs online</p>
+                <p className="mt-1 text-sm font-semibold text-ink-100">Customer workspace</p>
+                <p className="mt-1 text-xs text-ink-400">Hardware not yet connected</p>
               </>
             )}
           </div>
@@ -167,41 +221,47 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
 
       {/* Main */}
       <main className="flex-1 py-6 md:pl-6">
-        {/* mobile nav */}
-        {!isAdmin && (
-          <div className="mb-4 flex gap-1 overflow-x-auto md:hidden">
+        {/* Admins can switch workspace without changing identity or role. */}
+        {isAdmin && (
+          <div className="mb-5 flex flex-wrap items-center gap-2 rounded-xl border border-ink-700/60 bg-ink-900/40 p-3">
+            <span className="mr-2 text-xs font-semibold uppercase tracking-wider text-ink-400">Account mode</span>
+            <button type="button" onClick={() => setView('master')} aria-pressed={view === 'master'} className={`rounded-lg px-4 py-2 text-sm font-semibold ${view === 'master' ? 'btn-volt' : 'btn-ghost'}`}>
+              <ShieldCheck size={15} className="mr-2 inline" /> Admin Console
+            </button>
+            <button type="button" onClick={() => setView('live')} aria-pressed={view !== 'master'} className={`rounded-lg px-4 py-2 text-sm font-semibold ${view !== 'master' ? 'btn-volt' : 'btn-ghost'}`}>
+              <Server size={15} className="mr-2 inline" /> My Customer Workspace
+            </button>
+            <span className="text-xs text-ink-500">Same account · Admin privileges retained</span>
+          </div>
+        )}
+
+        {view !== 'master' && (
+          <div className="mb-4 flex flex-wrap gap-1">
             {(['live', 'analytics', 'api'] as DashboardView[]).map((v) => (
-              <button
-                key={v}
-                onClick={() => setView(v)}
-                className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs ${
-                  view === v ? 'btn-volt' : 'btn-ghost'
-                }`}
-              >
-                {v === 'live' ? 'Live' : v === 'analytics' ? 'Analytics' : 'API Hub'}
+              <button key={v} onClick={() => setView(v)} className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs ${view === v ? 'btn-volt' : 'btn-ghost'}`}>
+                {v === 'live' ? 'Live Infrastructure' : v === 'analytics' ? 'Analytics' : 'API Hub'}
               </button>
             ))}
           </div>
         )}
 
-        {isAdmin && <AdminMasterPanel />}
-
-        {!isAdmin && view === 'live' && (
-          <LiveView
-            aiActive={aiActive}
-            toggleAi={toggleAi}
-            gpuTemp={gpuTemp}
-            power={power}
-            fan={fan}
-            tempHist={tempHist}
-            powerHist={powerHist}
-            fanHist={fanHist}
-            savings={savings}
+        {isAdmin && view === 'master' && <AdminMasterPanel />}
+        {view === 'live' && <ClientTelemetryPanel />}
+        {view === 'analytics' && <ClientAnalyticsView />}
+        {view === 'api' && <ApiView
+            isAdmin={isAdmin}
+            copyScript={copyScript}
+            downloadScript={downloadScript}
+            copyState={copyState}
+            copyLoading={copyLoading}
             logs={logs}
-          />
-        )}
-        {!isAdmin && view === 'analytics' && <AnalyticsView savings={savings} aiActive={aiActive} powerHist={powerHist} tempHist={tempHist} />}
-        {!isAdmin && view === 'api' && <ApiView copyScript={copyScript} copyState={copyState} logs={logs} />}
+            agentNodeId={agentNodeId}
+            setAgentNodeId={setAgentNodeId}
+            agentToken={agentToken}
+            tokenLoading={tokenLoading}
+            tokenError={tokenError}
+            generateAgentToken={generateAgentToken}
+          />}
       </main>
 
       {/* Hard paywall / Blockwall — locks controls when trial expires and not subscribed */}
@@ -229,6 +289,116 @@ function NavItem({
   );
 }
 
+/* ---------- Authenticated customer telemetry ---------- */
+function ClientTelemetryPanel() {
+  const [telemetry, setTelemetry] = useState<any>(null);
+  const [error, setError] = useState('');
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadTelemetry() {
+      try {
+        const { data } = await supabase.auth.getSession();
+        const token = data.session?.access_token;
+        if (!token) return;
+
+        const response = await fetch('/api/telemetry?scope=customer', {
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Unable to load customer telemetry');
+        if (active) {
+          setTelemetry(result?.node_id ? result : null);
+          setError('');
+        }
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : 'Telemetry request failed');
+      }
+    }
+
+    loadTelemetry();
+    const poll = window.setInterval(loadTelemetry, 5000);
+    const clock = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => {
+      active = false;
+      window.clearInterval(poll);
+      window.clearInterval(clock);
+    };
+  }, []);
+
+  const updatedAt = telemetry?.last_updated ? new Date(telemetry.last_updated).getTime() : NaN;
+  const age = now - updatedAt;
+  const status = !telemetry || !Number.isFinite(updatedAt) || age > 60000
+    ? 'OFFLINE'
+    : age > 10000 ? 'STALE' : 'LIVE';
+  const metrics = telemetry?.metrics ?? {};
+
+  return (
+    <section className="card-surface rounded-xl p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-ink-100">Your Connected Hardware</h2>
+          <p className="text-xs text-ink-400">Authenticated telemetry for your customer account</p>
+        </div>
+        <span className={`rounded-full px-3 py-1 text-xs font-semibold ${status === 'LIVE' ? 'bg-volt-500/15 text-volt-400' : status === 'STALE' ? 'bg-amber-500/15 text-amber-400' : 'bg-red-500/15 text-red-400'}`}>
+          {status}
+        </span>
+      </div>
+      {error && <p role="alert" className="mt-3 text-xs text-red-400">{error}</p>}
+      {telemetry ? (
+        <>
+          <p className="mt-3 text-sm text-ink-200">{telemetry.node_id}</p>
+          <p className="text-xs text-ink-400">{telemetry.hardware_type ?? 'Hardware details unavailable'}</p>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <MetricValue label="CPU Utilization" value={metrics.cpu_utilization_percent} suffix="%" />
+            <MetricValue label="RAM Utilization" value={metrics.ram_utilization_percent} suffix="%" />
+            <MetricValue label="GPU Engine Peak" value={metrics.gpu_engine_peak_utilization_percent} suffix="%" />
+            <MetricValue label="GPU Temperature" value={metrics.gpu_temperature_celsius} suffix="°C" />
+          </div>
+          <p className="mt-4 text-xs text-ink-400">Last updated: {new Date(telemetry.last_updated).toLocaleString()}</p>
+        </>
+      ) : (
+        <p className="mt-4 text-sm text-ink-400">No telemetry has been assigned to this account yet. Generate a node token in API & Script Hub and start the Python agent.</p>
+      )}
+    </section>
+  );
+}
+
+function ClientAnalyticsView() {
+  return (
+    <div className="fade-in space-y-4">
+      <div>
+        <h1 className="text-xl font-bold text-ink-100">Energy & Performance Analytics</h1>
+        <p className="text-sm text-ink-400">Verified customer measurements only</p>
+      </div>
+      <section className="card-surface rounded-xl border border-amber-500/30 p-5">
+        <div className="flex items-center gap-2 text-sm font-semibold text-amber-300">
+          <AlertTriangle size={16} /> Verified energy baseline not available yet
+        </div>
+        <p className="mt-2 text-sm text-ink-300">
+          Connect a supported power meter or facility-management system and collect a verified baseline before EcoVolt calculates energy consumption, savings, or optimization impact.
+        </p>
+        <p className="mt-2 text-xs text-ink-400">
+          CPU and RAM telemetry alone cannot establish total facility power use, cooling energy, electricity cost, or verified savings. No simulated savings are displayed here.
+        </p>
+      </section>
+    </div>
+  );
+}
+
+function MetricValue({ label, value, suffix }: { label: string; value: unknown; suffix: string }) {
+  const display = typeof value === 'number' && Number.isFinite(value) ? `${value}${suffix}` : 'N/A';
+  return (
+    <div>
+      <p className="text-xs text-ink-400">{label}</p>
+      <p className="text-xl font-bold text-volt-400">{display}</p>
+    </div>
+  );
+}
+
 /* ---------- Live View ---------- */
 function LiveView(props: {
   aiActive: boolean;
@@ -249,7 +419,7 @@ function LiveView(props: {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-xl font-bold text-ink-100">Live Infrastructure</h1>
-          <p className="text-sm text-ink-400">Streaming every 1s · cluster us-east-hyperscale-01</p>
+          <p className="text-sm text-ink-400">Below charts and savings are demo simulations, not measured customer results.</p>
         </div>
         <AiToggle active={aiActive} onClick={toggleAi} />
       </div>
@@ -262,7 +432,7 @@ function LiveView(props: {
               <DollarSign size={20} />
             </div>
             <div>
-              <p className="text-xs uppercase tracking-wider text-ink-400">Live Capital Saved This Month ($ USD)</p>
+              <p className="text-xs uppercase tracking-wider text-ink-400">Demo Savings Counter ($ USD)</p>
               <p className={`text-3xl font-extrabold tabular-nums ${aiActive ? 'text-volt-500 text-glow' : 'text-ink-300'}`}>
                 ${savings.toLocaleString()}
               </p>
@@ -424,135 +594,462 @@ function StatBox({ icon, label, value, accent }: { icon: React.ReactNode; label:
   );
 }
 
-/* ---------- API View ---------- */
-function ApiView({ copyScript, copyState, logs }: { copyScript: () => void; copyState: boolean; logs: LogPacket[] }) {
-  const recent = logs[0];
+/* ---------- Three-step device onboarding ---------- */
+function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, logs, agentNodeId, setAgentNodeId, agentToken, tokenLoading, tokenError, generateAgentToken }: {
+  isAdmin: boolean;
+  copyScript: () => void;
+  downloadScript: () => Promise<string | null>;
+  copyState: boolean;
+  copyLoading: boolean;
+  logs: LogPacket[];
+  agentNodeId: string;
+  setAgentNodeId: (value: string) => void;
+  agentToken: string;
+  tokenLoading: boolean;
+  tokenError: string;
+  generateAgentToken: () => void;
+}) {
+  void logs;
+  const [detectedDevice, setDetectedDevice] = useState<{ platform: string; cpuThreads: number; memoryGb: number | null } | null>(null);
+  const [startCommandCopied, setStartCommandCopied] = useState(false);
+  const [downloadReady, setDownloadReady] = useState(false);
+  const [downloadedAgentFile, setDownloadedAgentFile] = useState('');
+  const [onboardingState, setOnboardingState] = useState<any>(null);
+  const [onboardingEvents, setOnboardingEvents] = useState<any[]>([]);
+  const [onboardingError, setOnboardingError] = useState('');
+
+  async function onboardingRequest(action: string, nodeId: string, device?: { platform: string; cpuThreads: number; memoryGb: number | null }) {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) throw error;
+    const accessToken = data.session?.access_token;
+    if (!accessToken) throw new Error('Sign in again to save onboarding progress.');
+    const response = await fetch('/api/device-onboarding', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({
+        action, node_id: nodeId, event_key: crypto.randomUUID(),
+        ...(device ? { platform: device.platform, cpu_threads: device.cpuThreads || null, memory_gb: device.memoryGb } : {}),
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Unable to save onboarding progress.');
+    setOnboardingError('');
+    return result;
+  }
+
+  async function refreshOnboarding(nodeId?: string) {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) throw error;
+    const accessToken = data.session?.access_token;
+    if (!accessToken) return;
+    const suffix = nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : '';
+    const response = await fetch(`/api/device-onboarding${suffix}`, {
+      cache: 'no-store', headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Unable to restore onboarding progress.');
+    setOnboardingState(result.device || null);
+    setOnboardingEvents(Array.isArray(result.events) ? result.events : []);
+    if (result.device) {
+      setAgentNodeId(result.device.node_id);
+      setDetectedDevice({
+        platform: result.device.platform || 'Unknown',
+        cpuThreads: result.device.cpu_threads || 0,
+        memoryGb: result.device.memory_gb ? Number(result.device.memory_gb) : null,
+      });
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    refreshOnboarding().catch((error) => {
+      if (active) setOnboardingError(error instanceof Error ? error.message : 'Onboarding restore failed.');
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!agentToken || !agentNodeId.trim()) return;
+    let active = true;
+    onboardingRequest('credential_created', agentNodeId.trim())
+      .then(() => refreshOnboarding(agentNodeId.trim()))
+      .catch((error) => {
+        if (active) setOnboardingError(error instanceof Error ? error.message : 'Unable to save credential step.');
+      });
+    return () => { active = false; };
+  }, [agentToken, agentNodeId]);
+
+  async function detectDevice() {
+    const userAgent = navigator.userAgent;
+    const platform = /Windows/i.test(userAgent) ? 'Windows' : /Mac OS/i.test(userAgent) ? 'macOS' : /Linux/i.test(userAgent) ? 'Linux' : navigator.platform || 'Unknown platform';
+    const cpuThreads = navigator.hardwareConcurrency || 0;
+    const memoryGb = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? null;
+    const suffix = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID().slice(0, 8).toUpperCase()
+      : Date.now().toString(36).toUpperCase();
+    const nextNodeId = !agentNodeId.trim() || agentNodeId === 'Devesh-HP-Omen-Hybrid-Node'
+      ? `ECOVOLT-${suffix}` : agentNodeId.trim();
+    const detected = { platform, cpuThreads, memoryGb };
+    setDetectedDevice(detected);
+    setAgentNodeId(nextNodeId);
+    setDownloadReady(false);
+    try {
+      await onboardingRequest('device_detected', nextNodeId, detected);
+      await refreshOnboarding(nextNodeId);
+    } catch (error) {
+      setOnboardingError(error instanceof Error ? error.message : 'Device detection could not be saved.');
+    }
+  }
+
+  async function downloadAndPrepare() {
+    const downloadedFile = await downloadScript();
+    if (!downloadedFile) return;
+    setDownloadedAgentFile(downloadedFile);
+    try {
+      await onboardingRequest('agent_downloaded', agentNodeId.trim());
+      await refreshOnboarding(agentNodeId.trim());
+    } catch (error) {
+      setOnboardingError(error instanceof Error ? error.message : 'Agent download step could not be saved.');
+    }
+    setDownloadReady(true);
+    const command = `$ErrorActionPreference = 'Stop'; $agent = Join-Path $env:USERPROFILE 'Downloads\\${downloadedFile}'; if (-not (Test-Path -LiteralPath $agent)) { throw \"Downloaded agent not found: $agent\" }; python -m pip install --user psutil; if ($LASTEXITCODE -ne 0) { throw 'psutil installation failed; agent was not started.' }; python $agent`;
+    try {
+      await navigator.clipboard.writeText(command);
+      setStartCommandCopied(true);
+    } catch {
+      setStartCommandCopied(false);
+    }
+  }
+
   return (
     <div className="fade-in space-y-5">
       <div>
-        <h1 className="text-xl font-bold text-ink-100">API & Script Hub</h1>
-        <p className="text-sm text-ink-400">Run the signed Python client locally to stream rack telemetry.</p>
+        <h1 className="text-xl font-bold text-ink-100">Connect a Device</h1>
+        <p className="text-sm text-ink-400">A simple three-step setup for your monitoring-only EcoVolt agent.</p>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        {/* python script */}
-        <div className="card-surface overflow-hidden rounded-xl">
-          <div className="flex items-center justify-between border-b border-ink-700/60 px-4 py-3">
-            <div className="flex items-center gap-2 text-sm text-ink-200">
-              <Cpu size={15} className="text-volt-500" /> ecovolt_client.py
-            </div>
-            <button onClick={copyScript} className="btn-ghost flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs">
-              {copyState ? <><Check size={13} className="text-volt-500" /> Copied</> : <><Copy size={13} /> Copy</>}
-            </button>
+      <section className="card-surface rounded-xl p-5">
+        <div className="flex items-center gap-3">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-volt-500/15 text-sm font-bold text-volt-400">1</span>
+          <div>
+            <h2 className="text-sm font-semibold text-ink-100">Connect Device</h2>
+            <p className="text-xs text-ink-400">Identify this computer and assign its unique EcoVolt node ID.</p>
           </div>
-          <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-ink-200">
-            <code>{PYTHON_SCRIPT}</code>
-          </pre>
         </div>
+        <button type="button" onClick={detectDevice} className="btn-volt mt-4 rounded-md px-3 py-2 text-xs">
+          <Cpu size={14} className="mr-1.5 inline" /> {detectedDevice ? 'Refresh device detection' : 'Detect this device'}
+        </button>
+        {detectedDevice && (
+          <div className="mt-3 rounded-lg border border-volt-500/25 bg-volt-500/5 p-3">
+            <p className="text-xs font-semibold text-volt-400">Device environment detected</p>
+            <p className="mt-1 text-xs text-ink-300">{detectedDevice.platform} · {detectedDevice.cpuThreads || 'Unknown'} logical CPU threads{detectedDevice.memoryGb ? ` · approximately ${detectedDevice.memoryGb} GB memory` : ''}</p>
+            <p className="mt-1 text-[11px] text-ink-500">Exact CPU, GPU and sensor discovery is performed by the local agent after it starts; browsers do not expose those details to websites.</p>
+          </div>
+        )}
+        <label className="mt-4 block text-xs text-ink-300" htmlFor="agent-node-id">EcoVolt node ID</label>
+        <input id="agent-node-id" value={agentNodeId} onChange={(event) => { setAgentNodeId(event.target.value); setDownloadReady(false); }} disabled={Boolean(agentToken)} maxLength={128} className="input-field mt-1 w-full disabled:cursor-not-allowed disabled:opacity-60" />
+        <p className="mt-1 text-[11px] text-ink-500">Use a unique ID for each computer. Keep it unchanged after creating its credential.</p>
+      </section>
 
-        {/* latest packet + schema */}
-        <div className="space-y-5">
-          <div className="card-surface rounded-xl p-5">
-            <p className="text-xs uppercase tracking-wider text-ink-400">Latest packet</p>
-            {recent ? (
-              <pre className="mt-3 overflow-x-auto rounded-lg bg-ink-950/60 p-3 font-mono text-xs text-volt-300">
-{JSON.stringify(
-  { status: recent.status, gpu_temp: recent.gpu_temp, power_usage: recent.power_usage, fan_speed: recent.fan_speed },
-  null, 2,
-)}
-              </pre>
-            ) : (
-              <p className="mt-3 text-sm text-ink-500">awaiting telemetry…</p>
+      <section className="card-surface rounded-xl p-5">
+        <div className="flex items-center gap-3">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-volt-500/15 text-sm font-bold text-volt-400">2</span>
+          <div>
+            <h2 className="text-sm font-semibold text-ink-100">Install & Start Agent</h2>
+            <p className="text-xs text-ink-400">Create a private node credential, download the agent and prepare its start command.</p>
+          </div>
+        </div>
+        {!agentToken ? (
+          <button type="button" onClick={generateAgentToken} disabled={!detectedDevice || !agentNodeId.trim() || tokenLoading} className="btn-volt mt-4 rounded-md px-3 py-2 text-xs disabled:opacity-50">
+            {tokenLoading ? 'Creating credential…' : 'Create node credential'}
+          </button>
+        ) : (
+          <div className="mt-4 space-y-3">
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+              <p className="text-xs font-semibold text-amber-300">Private node credential — shown once</p>
+              <code className="mt-2 block break-all text-xs text-ink-100">{agentToken}</code>
+              <button type="button" onClick={() => navigator.clipboard.writeText(agentToken)} className="btn-ghost mt-2 rounded-md px-2 py-1 text-xs">Copy credential</button>
+              <p className="mt-2 text-[11px] text-amber-200/80">Keep it private. Creating another credential for this same node replaces the previous one.</p>
+            </div>
+            <button type="button" onClick={downloadAndPrepare} className="btn-volt rounded-md px-3 py-2 text-xs">
+              <Terminal size={14} className="mr-1.5 inline" /> Download agent + prepare start command
+            </button>
+            {downloadReady && (
+              <div className="rounded-lg border border-volt-500/25 bg-volt-500/5 p-3">
+                <p className="text-xs font-semibold text-volt-400">Agent download started — check your browser Downloads</p>
+                <p className="mt-1 text-xs text-ink-300">Downloaded file: <code>{downloadedAgentFile}</code>. {startCommandCopied ? 'PowerShell start command copied. Open PowerShell and paste it.' : 'Open PowerShell and run the exact command shown below.'}</p>
+                <code className="mt-2 block break-all text-[11px] text-ink-200">{`$ErrorActionPreference = 'Stop'; $agent = Join-Path $env:USERPROFILE 'Downloads\\${downloadedAgentFile}'; if (-not (Test-Path -LiteralPath $agent)) { throw "Downloaded agent not found: $agent" }; python -m pip install --user psutil; if ($LASTEXITCODE -ne 0) { throw 'psutil installation failed; agent was not started.' }; python $agent`}</code>
+                <p className="mt-2 text-[11px] text-ink-500">When prompted, paste the private node credential into the local terminal. The agent always sends telemetry to EcoVolt's stable production API domain, not a protected Preview URL, so customer devices do not need a Vercel bypass secret. Preview and Production currently share the same Supabase database in this project.</p>
+              </div>
             )}
           </div>
-          <div className="card-surface rounded-xl p-5">
-            <p className="text-xs uppercase tracking-wider text-ink-400">Payload schema</p>
-            <ul className="mt-3 space-y-2 text-sm text-ink-200">
-              <li><code className="text-volt-400">status</code> · string — "success" | "warn"</li>
-              <li><code className="text-volt-400">gpu_temp</code> · float — Celsius</li>
-              <li><code className="text-volt-400">power_usage</code> · float — kilowatts</li>
-              <li><code className="text-volt-400">fan_speed</code> · float — RPM</li>
-            </ul>
+        )}
+        {tokenError && <p role="alert" className="mt-3 text-xs text-red-400">{tokenError}</p>}
+        <p className="mt-3 text-[11px] text-ink-500">The agent is monitoring-only. It does not control hardware. Unsupported GPU sensors remain unavailable rather than being simulated.</p>
+      </section>
+
+      <section className="card-surface rounded-xl p-5">
+        <div className="flex items-center gap-3">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-volt-500/15 text-sm font-bold text-volt-400">3</span>
+          <div>
+            <h2 className="text-sm font-semibold text-ink-100">Verify Connection</h2>
+            <p className="text-xs text-ink-400">EcoVolt checks authenticated agent activity and real telemetry from the backend.</p>
           </div>
         </div>
+        <p className="mt-3 text-xs text-ink-400">Start the local agent first, then run the checks below. LIVE appears only when fresh authenticated telemetry reaches EcoVolt.</p>
+      </section>
+
+      <section className="card-surface rounded-xl p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-ink-100">Saved device onboarding progress</p>
+          <span className="rounded-full bg-volt-500/10 px-2 py-1 text-[10px] font-semibold text-volt-400">
+            {onboardingState?.status ? onboardingState.status.replace(/_/g, ' ').toUpperCase() : 'NOT SAVED'}
+          </span>
+        </div>
+        {onboardingError && <p role="alert" className="mt-2 text-xs text-amber-300">{onboardingError}</p>}
+        {onboardingState ? (
+          <>
+            <p className="mt-2 text-xs text-ink-300">{onboardingState.node_id} · Last updated {new Date(onboardingState.updated_at).toLocaleString()}</p>
+            <p className="mt-1 text-[11px] text-ink-500">{onboardingEvents.length} recent onboarding event(s) loaded from your account history.</p>
+          </>
+        ) : (
+          <p className="mt-2 text-xs text-ink-400">Complete device detection while signed in to save this computer to your account.</p>
+        )}
+      </section>
+
+      <IntegrationStatusPanel isAdmin={isAdmin} agentNodeId={agentNodeId} />
+
+      <div className="card-surface rounded-xl p-4">
+        <p className="text-xs font-semibold text-ink-200">What the agent measures</p>
+        <ul className="mt-2 space-y-1.5 text-xs text-ink-300">
+          <li><code className="text-volt-400">cpu_utilization_percent</code> · measured CPU usage</li>
+          <li><code className="text-volt-400">ram_utilization_percent</code> · measured system RAM usage</li>
+          <li><code className="text-volt-400">gpu_engine_peak_utilization_percent</code> · Windows GPU engine peak, not total GPU usage</li>
+          <li><code className="text-volt-400">gpu_adapter_memory</code> · per-adapter memory counters when Windows exposes them</li>
+        </ul>
+        <p className="mt-2 text-[11px] text-ink-500">GPU temperature, total GPU utilization, VRAM percentage and GPU power remain null until a verified sensor is available. No fake sensor values are sent.</p>
       </div>
     </div>
   );
 }
 
-/* ---------- Admin Master Panel ---------- */
-const ADMIN_CLIENTS = [
-  { id: 'tx-compute-alpha', name: 'Texas Compute Alpha', gpus: 1200, power: 332, temp: 51, fan: 3550, ai: true, savings: 4520 },
-  { id: 'eu-munich-01', name: 'EuroNode Munich', gpus: 450, power: 318, temp: 50, fan: 3400, ai: true, savings: 1890 },
-  { id: 'nordic-green-01', name: 'Nordic Green Vault', gpus: 3200, power: 448, temp: 65, fan: 4300, ai: false, savings: 12400 },
-];
+
+/* ---------- Live backend integration verification ---------- */
+type IntegrationCheck = {
+  id: string;
+  label: string;
+  status: string;
+  detail: string;
+};
+
+function IntegrationStatusPanel({ isAdmin, agentNodeId }: { isAdmin: boolean; agentNodeId: string }) {
+  const [checks, setChecks] = useState<IntegrationCheck[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [lastChecked, setLastChecked] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const timeout = window.setTimeout(async () => {
+      setLoading(true);
+      setError('');
+      try {
+        const { data: authData, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        const accessToken = authData.session?.access_token;
+        if (!accessToken) throw new Error('Sign in again to verify the backend connection.');
+
+        const params = new URLSearchParams();
+        if (agentNodeId.trim()) params.set('node_id', agentNodeId.trim());
+        const response = await fetch(`/api/integration-status?${params.toString()}`, {
+          method: 'GET',
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const result = await response.json();
+        if (!response.ok && !Array.isArray(result.checks)) {
+          throw new Error(result.error || 'Backend verification request failed.');
+        }
+        if (active) {
+          const browserConfigured = Boolean(import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY);
+          const browserCheck: IntegrationCheck = {
+            id: 'browser_supabase',
+            label: 'Browser Supabase configuration',
+            status: browserConfigured ? 'verified' : 'missing',
+            detail: browserConfigured
+              ? 'The public Supabase URL and publishable/anon key are available to the app.'
+              : 'VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY is missing from this Preview build.',
+          };
+          setChecks([browserCheck, ...(Array.isArray(result.checks) ? result.checks : [])]);
+          setLastChecked(new Date().toISOString());
+          if (!response.ok) setError(result.error || 'Some backend checks could not run.');
+        }
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : 'Backend verification failed.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    }, 450);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [agentNodeId, isAdmin, refreshKey]);
+
+  const statusLabel = (status: string) => {
+    const labels: Record<string, string> = {
+      verified: 'VERIFIED',
+      ready: 'READY',
+      connected: 'CONNECTED',
+      live: 'LIVE',
+      stale: 'STALE',
+      not_seen: 'NOT SEEN',
+      not_generated: 'NOT GENERATED',
+      revoked: 'REVOKED',
+      not_provisioned: 'NEEDS SETUP',
+      missing: 'MISSING',
+      error: 'ERROR',
+      not_checked: 'NOT CHECKED',
+    };
+    return labels[status] || status.replace(/_/g, ' ').toUpperCase();
+  };
+
+  const isGood = (status: string) => ['verified', 'ready', 'connected', 'live'].includes(status);
+  const isWarning = (status: string) => ['stale', 'not_seen', 'not_generated', 'revoked', 'not_provisioned', 'not_checked'].includes(status);
+
+  return (
+    <section className="card-surface rounded-xl p-5" aria-live="polite">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-ink-100">
+            <Database size={16} className="text-volt-500" /> Live Integration Verification
+          </h2>
+          <p className="mt-1 text-xs text-ink-400">
+            {isAdmin ? 'Admin system checks · server-side configuration and database connectivity' : 'Client account checks · your account, node credential and telemetry only'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setRefreshKey((value) => value + 1)}
+          disabled={loading}
+          className="btn-ghost inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs disabled:opacity-50"
+        >
+          <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+          {loading ? 'Checking…' : 'Run checks again'}
+        </button>
+      </div>
+
+      {error && <p role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/5 p-3 text-xs text-red-300">{error}</p>}
+
+      {loading && checks.length === 0 ? (
+        <p className="mt-4 text-sm text-ink-400">Checking authenticated backend connectivity…</p>
+      ) : (
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {checks.map((check) => {
+            const good = isGood(check.status);
+            const warning = isWarning(check.status);
+            const tone = good ? 'border-volt-500/30 bg-volt-500/5 text-volt-400' : warning ? 'border-amber-500/30 bg-amber-500/5 text-amber-300' : 'border-red-500/30 bg-red-500/5 text-red-300';
+            return (
+              <div key={check.id} className={`rounded-lg border p-3 ${tone}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-ink-100">{check.label}</p>
+                  {good ? <CheckCircle2 size={15} /> : <CircleAlert size={15} />}
+                </div>
+                <p className="mt-2 text-[11px] font-bold tracking-wider">{statusLabel(check.status)}</p>
+                <p className="mt-1 text-xs text-ink-400">{check.detail}</p>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[11px] text-ink-500">
+          {lastChecked ? `Last checked: ${new Date(lastChecked).toLocaleString()}` : 'Waiting for verification'}
+        </p>
+        <p className="text-[11px] text-ink-500">Read-only checks · no token creation, telemetry writes or hardware changes</p>
+      </div>
+    </section>
+  );
+}
+
+/* ---------- Admin Master Panel: verified database telemetry only ---------- */
+type AdminTelemetryNode = {
+  node_key: string;
+  node_id: string;
+  hardware_type: string | null;
+  metrics: Record<string, unknown>;
+  last_updated: string;
+  account_assigned: boolean;
+};
+
+function getNodeStatus(lastUpdated: string, now: number): 'LIVE' | 'STALE' | 'OFFLINE' {
+  const timestamp = new Date(lastUpdated).getTime();
+  if (!Number.isFinite(timestamp) || timestamp > now) return 'OFFLINE';
+  const age = now - timestamp;
+  if (age <= 10_000) return 'LIVE';
+  if (age <= 60_000) return 'STALE';
+  return 'OFFLINE';
+}
+
+function metricText(value: unknown, suffix = ''): string {
+  return typeof value === 'number' && Number.isFinite(value) ? `${value}${suffix}` : '—';
+}
 
 function AdminMasterPanel() {
-    const [telemetry, setTelemetry] = useState<any>(null);
-const [currentTime, setCurrentTime] = useState(Date.now());
+  const [nodes, setNodes] = useState<AdminTelemetryNode[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [currentTime, setCurrentTime] = useState(Date.now());
+  const [lastRefresh, setLastRefresh] = useState<string | null>(null);
+
   useEffect(() => {
     let active = true;
 
     const fetchTelemetry = async () => {
       try {
+        const { data: authData, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        const accessToken = authData.session?.access_token;
+        if (!accessToken) throw new Error('Admin session expired. Please sign in again.');
+
         const response = await fetch('/api/telemetry', {
-          cache: 'no-store'
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${accessToken}` },
         });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || `Telemetry API error: ${response.status}`);
 
-        if (!response.ok) {
-          throw new Error(`API Error: ${response.status}`);
+        if (active) {
+          setNodes(Array.isArray(result.nodes) ? result.nodes : []);
+          setError('');
+          setLastRefresh(new Date().toISOString());
+          setLoading(false);
         }
-
-        const data = await response.json();
-
-        if (active && data?.node_id && data?.metrics) {
-          setTelemetry(data);
+      } catch (err) {
+        if (active) {
+          setError(err instanceof Error ? err.message : 'Unable to load telemetry.');
+          setLoading(false);
         }
-      } catch (error) {
-        console.error('EcoVolt telemetry fetch failed:', error);
       }
     };
 
     fetchTelemetry();
-
-    const interval = window.setInterval(fetchTelemetry, 2000);
+    const poll = window.setInterval(fetchTelemetry, 5000);
+    const clock = window.setInterval(() => setCurrentTime(Date.now()), 1000);
 
     return () => {
       active = false;
-      window.clearInterval(interval);
+      window.clearInterval(poll);
+      window.clearInterval(clock);
     };
   }, []);
-  // Update current time every second
-useEffect(() => {
-  const timer = window.setInterval(() => {
-    setCurrentTime(Date.now());
-  }, 1000);
 
-  return () => window.clearInterval(timer);
-}, []);
-
-// Calculate telemetry freshness
-const lastUpdated = telemetry?.last_updated
-  ? new Date(telemetry.last_updated).getTime()
-  : NaN;
-
-const telemetryAge = currentTime - lastUpdated;
-
-// Determine node status
-const nodeStatus = !telemetry
-  ? 'OFFLINE'
-  : !Number.isFinite(lastUpdated) || telemetryAge < 0
-    ? 'OFFLINE'
-    : telemetryAge > 60000
-      ? 'OFFLINE'
-      : telemetryAge > 10000
-        ? 'STALE'
-        : 'LIVE';
-  
-  const totalGpus = ADMIN_CLIENTS.reduce((s, c) => s + c.gpus, 0);
-  const totalSavings = ADMIN_CLIENTS.reduce((s, c) => s + c.savings, 0);
-  const activeSyncs = ADMIN_CLIENTS.filter((c) => c.ai).length;
-  const totalPower = ADMIN_CLIENTS.reduce((s, c) => s + c.power, 0);
+  const liveNodes = nodes.filter((node) => getNodeStatus(node.last_updated, currentTime) === 'LIVE').length;
+  const staleNodes = nodes.filter((node) => getNodeStatus(node.last_updated, currentTime) === 'STALE').length;
+  const offlineNodes = nodes.length - liveNodes - staleNodes;
 
   return (
     <div className="fade-in space-y-5">
@@ -561,162 +1058,92 @@ const nodeStatus = !telemetry
           <h1 className="flex items-center gap-2 text-xl font-bold text-ink-100">
             <ShieldCheck size={20} className="text-volt-500" /> Global Master Panel
           </h1>
-          <p className="text-sm text-ink-400">Founder / Super-Admin · all tenant clusters & unified savings</p>
+          <p className="text-sm text-ink-400">Founder / Super-Admin · verified telemetry across registered nodes</p>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-volt-500/40 bg-volt-500/10 px-3 py-1 text-xs text-volt-400">
-          <span className="h-1.5 w-1.5 rounded-full bg-volt-500 animate-blink" />{activeSyncs} demo AI syncs
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-ink-700 bg-ink-900/60 px-3 py-1 text-xs text-ink-300">
+          <span className={`h-1.5 w-1.5 rounded-full ${liveNodes > 0 ? 'bg-volt-500 animate-blink' : 'bg-ink-500'}`} />
+          {liveNodes} live nodes
         </span>
       </div>
-            {/* Connected Hardware Node */}
-      <div className="card-surface rounded-xl p-5">
-        <div className="flex items-center justify-between gap-4">
-          <h2 className="text-lg font-bold text-ink-100">
-            Connected Hardware Node
-          </h2>
-          <span className={`rounded-full px-3 py-1 text-xs font-semibold ${
-            nodeStatus === 'LIVE'
-              ? 'bg-volt-500/15 text-volt-400'
-              : nodeStatus === 'STALE'
-                ? 'bg-amber-500/15 text-amber-400'
-                : 'bg-red-500/15 text-red-400'
-          }`}>
-            {nodeStatus === 'LIVE'
-              ? '● LIVE'
-              : nodeStatus === 'STALE'
-                ? '● STALE'
-                : '● OFFLINE'}
+
+      {error && (
+        <div role="alert" className="rounded-lg border border-red-500/30 bg-red-500/5 p-3 text-sm text-red-300">
+          Telemetry could not be refreshed: {error}
+        </div>
+      )}
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <AdminStat icon={<Server size={18} />} label="Registered Telemetry Nodes" value={nodes.length.toLocaleString()} accent />
+        <AdminStat icon={<Activity size={18} />} label="Live Nodes" value={liveNodes.toLocaleString()} />
+        <AdminStat icon={<AlertTriangle size={18} />} label="Stale Nodes" value={staleNodes.toLocaleString()} />
+        <AdminStat icon={<Server size={18} />} label="Offline Nodes" value={offlineNodes.toLocaleString()} />
+      </div>
+
+      <section className="card-surface overflow-hidden rounded-xl">
+        <div className="flex flex-col gap-1 border-b border-ink-700/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-ink-100">Hardware telemetry by node</h2>
+            <p className="text-xs text-ink-400">Latest stored measurement per node · refreshes every 5 seconds</p>
+          </div>
+          <span className="text-xs text-ink-400">
+            {lastRefresh ? `Refreshed ${new Date(lastRefresh).toLocaleTimeString()}` : 'Waiting for first refresh'}
           </span>
         </div>
 
-        {telemetry?.metrics ? (
-          <>
-            <p className="mt-3 text-sm text-ink-300">{telemetry.node_id}</p>
-            {telemetry.hardware_type && (
-              <p className="text-xs text-ink-400">{telemetry.hardware_type}</p>
-            )}
-
-            <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <div>
-                <p className="text-xs text-ink-400">CPU Utilization</p>
-                <p className="text-2xl font-bold text-volt-400">
-                  {telemetry.metrics.cpu_utilization_percent ?? 'N/A'}%
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-ink-400">RAM Utilization</p>
-                <p className="text-2xl font-bold text-volt-400">
-                  {telemetry.metrics.ram_utilization_percent ?? 'N/A'}%
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-ink-400">GPU Temperature</p>
-                <p className="text-2xl font-bold text-amber-400">
-                  {telemetry.metrics.gpu_temperature_celsius ?? 'N/A'}°C
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-ink-400">GPU Utilization</p>
-                <p className="text-2xl font-bold text-volt-400">
-                  {telemetry.metrics.gpu_utilization_percent ?? 'N/A'}%
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-ink-400">GPU Memory Utilization</p>
-                <p className="text-2xl font-bold text-purple-400">
-                  {telemetry.metrics.vram_utilization_percent ?? 'N/A'}%
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-ink-400">GPU Power Draw</p>
-                <p className="text-2xl font-bold text-green-400">
-                  {telemetry.metrics.gpu_power_draw_watts ?? 'N/A'} W
-                </p>
-              </div>
-            </div>
-
-            <p className="mt-5 text-xs text-ink-400">
-              Last Updated: {telemetry.last_updated
-                ? new Date(telemetry.last_updated).toLocaleString()
-                : 'N/A'}
-            </p>
-          </>
-        ) : (
-          <p className="mt-4 text-sm text-ink-400">
-            Waiting for hardware telemetry. Start the EcoVolt Integration Agent to connect your system.
-          </p>
-        )}
-      </div>
-
-      {/* Unified counters */}
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-        <AdminStat icon={<CpuIcon size={18} />} label="Total GPUs Synced" value={totalGpus.toLocaleString()} accent />
-        <AdminStat icon={<DollarSign size={18} />} label="Unified Savings (MTD)" value={`${totalSavings.toLocaleString()}`} accent />
-        <AdminStat icon={<TrendingUp size={18} />} label="Aggregate Power" value={`${totalPower.toLocaleString()} kW`} />
-        <AdminStat icon={<Building2 size={18} />} label="Tenant Clusters" value={`${ADMIN_CLIENTS.length}`} />
-      </div>
-
-      {/* Client cluster table */}
-      <div className="card-surface overflow-hidden rounded-xl">
-        <div className="flex items-center justify-between border-b border-ink-700/60 px-4 py-3">
-          <div className="flex items-center gap-2 text-sm text-ink-200">
-            <Users size={15} className="text-volt-500" /> Active Client Data Center Syncs
+        {loading ? (
+          <p className="p-5 text-sm text-ink-400">Loading verified telemetry…</p>
+        ) : nodes.length === 0 ? (
+          <div className="p-5">
+            <p className="text-sm font-medium text-ink-200">No telemetry records found.</p>
+            <p className="mt-1 text-xs text-ink-400">When a customer agent sends its first authenticated reading, that node will appear here. No demo clients or estimated values are shown.</p>
           </div>
-          <span className="text-xs text-ink-400">DEMO DATA — NOT LIVE CUSTOMER TELEMETRY</span>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-ink-700/60 text-xs uppercase tracking-wider text-ink-400">
-              <tr>
-                <th className="px-4 py-2.5 font-medium">Cluster</th>
-                <th className="px-4 py-2.5 font-medium">Client</th>
-                <th className="px-4 py-2.5 font-medium">GPUs</th>
-                <th className="px-4 py-2.5 font-medium">Power</th>
-                <th className="px-4 py-2.5 font-medium">Temp</th>
-                <th className="px-4 py-2.5 font-medium">Fan</th>
-                <th className="px-4 py-2.5 font-medium">AI</th>
-                <th className="px-4 py-2.5 font-medium">Saved</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ADMIN_CLIENTS.map((c) => (
-                <tr key={c.id} className="border-b border-ink-700/40 last:border-0 hover:bg-ink-800/30">
-                  <td className="px-4 py-3 font-mono text-xs text-volt-400">{c.id}</td>
-                  <td className="px-4 py-3 text-ink-100">{c.name}</td>
-                  <td className="px-4 py-3 tabular-nums text-ink-200">{c.gpus.toLocaleString()}</td>
-                  <td className="px-4 py-3 tabular-nums text-ink-200">{c.power} kW</td>
-                  <td className="px-4 py-3 tabular-nums text-ink-200">{c.temp}°C</td>
-                  <td className="px-4 py-3 tabular-nums text-ink-200">{c.fan.toLocaleString()} RPM</td>
-                  <td className="px-4 py-3">
-                    {c.ai ? (
-                      <span className="rounded-full bg-volt-500/15 px-2 py-0.5 text-xs text-volt-400">active</span>
-                    ) : (
-                      <span className="rounded-full bg-ink-700/60 px-2 py-0.5 text-xs text-ink-400">baseline</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 tabular-nums text-volt-400">${c.savings.toLocaleString()}</td>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[920px] text-left text-sm">
+              <thead className="border-b border-ink-700/60 text-xs uppercase tracking-wider text-ink-400">
+                <tr>
+                  <th className="px-4 py-3 font-medium">Node</th>
+                  <th className="px-4 py-3 font-medium">Hardware</th>
+                  <th className="px-4 py-3 font-medium">CPU</th>
+                  <th className="px-4 py-3 font-medium">RAM</th>
+                  <th className="px-4 py-3 font-medium">GPU Temp</th>
+                  <th className="px-4 py-3 font-medium">GPU Engine</th>
+                  <th className="px-4 py-3 font-medium">Account</th>
+                  <th className="px-4 py-3 font-medium">Last Seen</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+              </thead>
+              <tbody>
+                {nodes.map((node) => {
+                  const status = getNodeStatus(node.last_updated, currentTime);
+                  const statusClass = status === 'LIVE'
+                    ? 'bg-volt-500/15 text-volt-400'
+                    : status === 'STALE'
+                      ? 'bg-amber-500/15 text-amber-400'
+                      : 'bg-red-500/10 text-red-400';
+                  return (
+                    <tr key={node.node_key} className="border-b border-ink-700/40 last:border-0 hover:bg-ink-800/30">
+                      <td className="px-4 py-3 font-mono text-xs text-volt-400">{node.node_id}</td>
+                      <td className="max-w-[220px] px-4 py-3 text-xs text-ink-300">{node.hardware_type || 'Not reported'}</td>
+                      <td className="px-4 py-3 tabular-nums text-ink-200">{metricText(node.metrics?.cpu_utilization_percent, '%')}</td>
+                      <td className="px-4 py-3 tabular-nums text-ink-200">{metricText(node.metrics?.ram_utilization_percent, '%')}</td>
+                      <td className="px-4 py-3 tabular-nums text-ink-200">{metricText(node.metrics?.gpu_temperature_celsius, '°C')}</td>
+                      <td className="px-4 py-3 tabular-nums text-ink-200">{metricText(node.metrics?.gpu_engine_peak_utilization_percent ?? node.metrics?.gpu_utilization_percent, '%')}</td>
+                      <td className="px-4 py-3 text-xs text-ink-300">{node.account_assigned ? 'Assigned' : 'Unassigned legacy'}</td>
+                      <td className="px-4 py-3 text-xs text-ink-300">{new Date(node.last_updated).toLocaleString()}</td>
+                      <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${statusClass}`}>{status}</span></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
-      {/* Aggregate power trend */}
-      <div className="card-surface rounded-xl p-5">
-        <div className="flex items-center gap-2 text-sm text-ink-200">
-          <BarChart3 size={15} className="text-volt-500" /> Aggregate Power Across All Clusters (simulated)
-        </div>
-        <div className="mt-4">
-          <LiveChart
-            data={Array.from({ length: 30 }, (_, i) => ({ label: `t${i}`, value: 4800 + Math.sin(i / 3) * 120 }))}
-            color="#22c55e"
-            unit="kW"
-            height={200}
-            min={4500}
-            max={5200}
-          />
-        </div>
-      </div>
+      <p className="text-xs text-ink-500">
+        Only values stored in telemetry_readings are displayed. GPU counts, facility power, cooling energy, AI activity and savings are not inferred from CPU/RAM telemetry.
+      </p>
     </div>
   );
 }
