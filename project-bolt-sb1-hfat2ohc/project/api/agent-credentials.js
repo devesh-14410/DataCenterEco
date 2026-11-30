@@ -30,7 +30,7 @@ export default async function handler(req, res) {
     }
     const nodeId = typeof body?.node_id === "string" ? body.node_id.trim() : "";
     if (!body || typeof body !== "object" || Array.isArray(body) ||
-        !nodeId || nodeId.length > 128 || /[\\x00-\\x1f]/.test(nodeId)) {
+        !nodeId || nodeId.length > 128 || /[\x00-\x1f]/.test(nodeId)) {
       return res.status(400).json({ error: "A valid node_id (1–128 characters) is required" });
     }
 
