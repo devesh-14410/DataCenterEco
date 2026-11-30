@@ -124,11 +124,50 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: "Invalid telemetry payload" });
     }
 
+    // Bound payload size and shape before any database work.
+    let serializedBody;
+    try { serializedBody = JSON.stringify(body); }
+    catch { return res.status(400).json({ error: "Invalid telemetry payload" }); }
+    if (Buffer.byteLength(serializedBody, "utf8") > 64 * 1024) {
+      return res.status(413).json({ error: "Telemetry payload is too large" });
+    }
+
     if (
       typeof body.node_id !== "string" || !body.node_id.trim() ||
-      !body.metrics || typeof body.metrics !== "object" || Array.isArray(body.metrics)
+      body.node_id.trim().length > 128 || /[\\x00-\\x1f]/.test(body.node_id) ||
+      !body.metrics || typeof body.metrics !== "object" || Array.isArray(body.metrics) ||
+      Object.keys(body.metrics).length > 64
     ) {
       return res.status(400).json({ error: "Missing or invalid telemetry data" });
+    }
+
+    for (const [key, value] of Object.entries(body.metrics)) {
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        return res.status(400).json({ error: `Metric "${key}" must be finite` });
+      }
+      if (typeof value === "string" && value.length > 512) {
+        return res.status(400).json({ error: `Metric "${key}" is too long` });
+      }
+    }
+
+    const boundedPercentMetrics = [
+      "cpu_utilization_percent", "ram_utilization_percent",
+      "gpu_utilization_percent", "vram_utilization_percent",
+      "gpu_engine_peak_utilization_percent"
+    ];
+    for (const key of boundedPercentMetrics) {
+      const value = body.metrics[key];
+      if (value != null && (typeof value !== "number" || value < 0 || value > 100)) {
+        return res.status(400).json({ error: `Metric "${key}" must be between 0 and 100` });
+      }
+    }
+    const gpuTemp = body.metrics.gpu_temperature_celsius;
+    if (gpuTemp != null && (typeof gpuTemp !== "number" || gpuTemp < -50 || gpuTemp > 200)) {
+      return res.status(400).json({ error: "GPU temperature is outside the accepted range" });
+    }
+    const gpuPower = body.metrics.gpu_power_draw_watts;
+    if (gpuPower != null && (typeof gpuPower !== "number" || gpuPower < 0 || gpuPower > 1000000)) {
+      return res.status(400).json({ error: "GPU power is outside the accepted range" });
     }
 
     let accountId = null;
