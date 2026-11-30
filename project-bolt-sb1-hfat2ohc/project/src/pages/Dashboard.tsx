@@ -130,22 +130,25 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
     }
   }
 
-  async function downloadScript(): Promise<boolean> {
+  async function downloadScript(): Promise<string | null> {
     try {
       const script = await getConfiguredAgentScript();
+      const safeNodeId = agentNodeId.trim().replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) || 'device';
+      const timestamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+      const fileName = `ecovolt_agent_${safeNodeId}_${timestamp}.py`;
       const blob = new Blob([script], { type: 'text/x-python;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'ecovolt_agent.py';
+      link.download = fileName;
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(url);
-      return true;
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return fileName;
     } catch (error) {
       setTokenError(error instanceof Error ? error.message : 'Unable to download agent script.');
-      return false;
+      return null;
     }
   }
 
@@ -595,7 +598,7 @@ function StatBox({ icon, label, value, accent }: { icon: React.ReactNode; label:
 function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, logs, agentNodeId, setAgentNodeId, agentToken, tokenLoading, tokenError, generateAgentToken }: {
   isAdmin: boolean;
   copyScript: () => void;
-  downloadScript: () => Promise<boolean>;
+  downloadScript: () => Promise<string | null>;
   copyState: boolean;
   copyLoading: boolean;
   logs: LogPacket[];
@@ -610,6 +613,7 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
   const [detectedDevice, setDetectedDevice] = useState<{ platform: string; cpuThreads: number; memoryGb: number | null } | null>(null);
   const [startCommandCopied, setStartCommandCopied] = useState(false);
   const [downloadReady, setDownloadReady] = useState(false);
+  const [downloadedAgentFile, setDownloadedAgentFile] = useState('');
   const [onboardingState, setOnboardingState] = useState<any>(null);
   const [onboardingEvents, setOnboardingEvents] = useState<any[]>([]);
   const [onboardingError, setOnboardingError] = useState('');
@@ -698,8 +702,9 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
   }
 
   async function downloadAndPrepare() {
-    const downloaded = await downloadScript();
-    if (!downloaded) return;
+    const downloadedFile = await downloadScript();
+    if (!downloadedFile) return;
+    setDownloadedAgentFile(downloadedFile);
     try {
       await onboardingRequest('agent_downloaded', agentNodeId.trim());
       await refreshOnboarding(agentNodeId.trim());
@@ -707,7 +712,7 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
       setOnboardingError(error instanceof Error ? error.message : 'Agent download step could not be saved.');
     }
     setDownloadReady(true);
-    const command = 'Set-Location "$env:USERPROFILE\\Downloads"; python -m pip install --user psutil; if ($?) { python .\\ecovolt_agent.py }';
+    const command = `$ErrorActionPreference = 'Stop'; $agent = Join-Path $env:USERPROFILE 'Downloads\\${downloadedFile}'; if (-not (Test-Path -LiteralPath $agent)) { throw \"Downloaded agent not found: $agent\" }; python -m pip install --user psutil; if ($LASTEXITCODE -ne 0) { throw 'psutil installation failed; agent was not started.' }; python $agent`;
     try {
       await navigator.clipboard.writeText(command);
       setStartCommandCopied(true);
@@ -772,8 +777,8 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
             {downloadReady && (
               <div className="rounded-lg border border-volt-500/25 bg-volt-500/5 p-3">
                 <p className="text-xs font-semibold text-volt-400">Agent download started — check your browser Downloads</p>
-                <p className="mt-1 text-xs text-ink-300">{startCommandCopied ? 'PowerShell start command copied. Open PowerShell and paste it.' : 'Open PowerShell in your Downloads folder and run the start command shown below.'}</p>
-                <code className="mt-2 block break-all text-[11px] text-ink-200">{'Set-Location "$env:USERPROFILE\\Downloads"; python -m pip install --user psutil; if ($?) { python .\\ecovolt_agent.py }'}</code>
+                <p className="mt-1 text-xs text-ink-300">Downloaded file: <code>{downloadedAgentFile}</code>. {startCommandCopied ? 'PowerShell start command copied. Open PowerShell and paste it.' : 'Open PowerShell and run the exact command shown below.'}</p>
+                <code className="mt-2 block break-all text-[11px] text-ink-200">{`$ErrorActionPreference = 'Stop'; $agent = Join-Path $env:USERPROFILE 'Downloads\\${downloadedAgentFile}'; if (-not (Test-Path -LiteralPath $agent)) { throw "Downloaded agent not found: $agent" }; python -m pip install --user psutil; if ($LASTEXITCODE -ne 0) { throw 'psutil installation failed; agent was not started.' }; python $agent`}</code>
                 <p className="mt-2 text-[11px] text-ink-500">When prompted, paste the private node credential into the local terminal. The agent always sends telemetry to EcoVolt's stable production API domain, not a protected Preview URL, so customer devices do not need a Vercel bypass secret. Preview and Production currently share the same Supabase database in this project.</p>
               </div>
             )}
