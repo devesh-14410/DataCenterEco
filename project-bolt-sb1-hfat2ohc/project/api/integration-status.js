@@ -99,6 +99,106 @@ export default async function handler(req, res) {
         status: "verified",
         detail: "Administrator access was confirmed from the server-verified app metadata."
       });
+
+      // Platform-wide aggregate checks only: never return tenant IDs, node IDs,
+      // token hashes, credential prefixes, or customer telemetry payloads.
+      const { count: activeCredentialCount, error: credentialInventoryError } = await supabase
+        .from("agent_credentials")
+        .select("id", { count: "exact", head: true })
+        .is("revoked_at", null);
+
+      checks.push({
+        id: "active_node_credentials",
+        label: "Active node credentials",
+        status: credentialInventoryError ? "error" : activeCredentialCount > 0 ? "ready" : "not_generated",
+        detail: credentialInventoryError
+          ? "The backend could not verify the active credential inventory."
+          : activeCredentialCount > 0
+            ? `${activeCredentialCount} active node credential(s) are registered platform-wide. Secret values are never read or exposed.`
+            : "No active node credentials are registered yet. This check does not create or rotate credentials."
+      });
+
+      const { data: latestAgentUse, error: agentUseError } = await supabase
+        .from("agent_credentials")
+        .select("last_used_at")
+        .is("revoked_at", null)
+        .not("last_used_at", "is", null)
+        .order("last_used_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (agentUseError) {
+        checks.push({
+          id: "agent_authentication",
+          label: "Agent authentication",
+          status: "error",
+          detail: "The backend could not verify recent authenticated agent activity."
+        });
+      } else if (!latestAgentUse?.last_used_at) {
+        checks.push({
+          id: "agent_authentication",
+          label: "Agent authentication",
+          status: "not_seen",
+          detail: "No active node credential has recorded a successful use yet."
+        });
+      } else {
+        const lastUsedAt = new Date(latestAgentUse.last_used_at).getTime();
+        const ageMs = Date.now() - lastUsedAt;
+        const status = !Number.isFinite(lastUsedAt) || ageMs < -60_000
+          ? "error"
+          : ageMs <= 5 * 60_000 ? "live" : "stale";
+        checks.push({
+          id: "agent_authentication",
+          label: "Agent authentication",
+          status,
+          detail: status === "live"
+            ? "An active node credential was successfully used within the last 5 minutes."
+            : status === "stale"
+              ? "The most recent active credential use is more than 5 minutes old."
+              : "The stored agent-authentication timestamp is invalid or unexpectedly in the future."
+        });
+      }
+
+      const { data: latestPlatformReading, error: platformTelemetryError } = await supabase
+        .from("telemetry_readings")
+        .select("recorded_at")
+        .not("account_id", "is", null)
+        .order("recorded_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (platformTelemetryError) {
+        checks.push({
+          id: "platform_telemetry",
+          label: "Platform telemetry ingestion",
+          status: "error",
+          detail: "The backend could not verify the latest account-linked telemetry timestamp."
+        });
+      } else if (!latestPlatformReading?.recorded_at) {
+        checks.push({
+          id: "platform_telemetry",
+          label: "Platform telemetry ingestion",
+          status: "not_seen",
+          detail: "No account-linked telemetry reading has been stored yet."
+        });
+      } else {
+        const recordedAt = new Date(latestPlatformReading.recorded_at).getTime();
+        const ageMs = Date.now() - recordedAt;
+        const status = !Number.isFinite(recordedAt) || ageMs < -60_000
+          ? "error"
+          : ageMs <= 60_000 ? "live" : "stale";
+        checks.push({
+          id: "platform_telemetry",
+          label: "Platform telemetry ingestion",
+          status,
+          detail: status === "live"
+            ? "An account-linked telemetry reading was stored within the last 60 seconds."
+            : status === "stale"
+              ? "The latest account-linked telemetry reading is more than 60 seconds old."
+              : "The stored telemetry timestamp is invalid or unexpectedly in the future."
+        });
+      }
+
       return send(res, 200, { role: "admin", checks });
     }
 
