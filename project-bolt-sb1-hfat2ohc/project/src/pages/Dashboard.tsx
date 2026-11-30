@@ -134,7 +134,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
     try {
       const script = await getConfiguredAgentScript();
       const safeNodeId = agentNodeId.trim().replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) || 'device';
-      const timestamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+      const timestamp = Date.now().toString(36);
       const fileName = `ecovolt_agent_${safeNodeId}_${timestamp}.py`;
       const blob = new Blob([script], { type: 'text/x-python;charset=utf-8' });
       const url = URL.createObjectURL(blob);
