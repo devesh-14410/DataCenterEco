@@ -14,6 +14,24 @@ permissions:
   contents: read
 
 jobs:
+  validate-dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: project-bolt-sb1-hfat2ohc/project/package-lock.json
+      - name: Install locked dependencies
+        working-directory: project-bolt-sb1-hfat2ohc/project
+        run: npm ci
+      - name: Type-check and build dashboard
+        working-directory: project-bolt-sb1-hfat2ohc/project
+        run: npm run build
+
   build-windows:
     runs-on: windows-latest
     steps:
