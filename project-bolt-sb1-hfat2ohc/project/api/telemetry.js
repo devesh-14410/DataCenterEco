@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import { timingSafeEqual, createHash, randomUUID } from "node:crypto";
+import { timingSafeEqual, createHash } from "node:crypto";
 
 function verifySecret(provided, expected) {
   if (typeof provided !== "string" || typeof expected !== "string") return false;
@@ -22,6 +22,17 @@ function bearerToken(req) {
   const value = req.headers.authorization || "";
   const match = value.match(/^Bearer\s+(.+)$/i);
   return match ? match[1] : null;
+}
+
+function stableEventKey(accountId, nodeId, eventType) {
+  const bytes = createHash("sha256")
+    .update(`ecovolt:onboarding:${eventType}:${accountId}:${nodeId}`)
+    .digest()
+    .subarray(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 export default async function handler(req, res) {
@@ -125,10 +136,24 @@ export default async function handler(req, res) {
     }
 
     if (
-      typeof body.node_id !== "string" || !body.node_id.trim() ||
+      typeof body.node_id !== "string" || !body.node_id.trim() || body.node_id.trim().length > 128 ||
       !body.metrics || typeof body.metrics !== "object" || Array.isArray(body.metrics)
     ) {
       return res.status(400).json({ error: "Missing or invalid telemetry data" });
+    }
+
+    // Bound untrusted agent payloads before writing JSONB to the database.
+    const metricKeys = Object.keys(body.metrics);
+    const metricsJson = JSON.stringify(body.metrics);
+    if (metricKeys.length > 64 || Buffer.byteLength(metricsJson, "utf8") > 32 * 1024) {
+      return res.status(413).json({ error: "Telemetry metrics payload is too large" });
+    }
+    if (
+      (body.hardware_type != null && (typeof body.hardware_type !== "string" || body.hardware_type.length > 256)) ||
+      (body.site_id != null && (typeof body.site_id !== "string" || body.site_id.length > 128)) ||
+      (body.facility_type != null && (typeof body.facility_type !== "string" || body.facility_type.length > 128))
+    ) {
+      return res.status(400).json({ error: "Invalid telemetry metadata" });
     }
 
     let accountId = null;
@@ -151,10 +176,16 @@ export default async function handler(req, res) {
         return res.status(401).json({ error: "Invalid agent credential or node mismatch" });
       }
       accountId = credential.account_id;
-      await supabase
+      // Avoid one credential-table write per heartbeat; update activity at most once per 5 minutes.
+      const activityCutoff = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+      const { error: activityError } = await supabase
         .from("agent_credentials")
         .update({ last_used_at: new Date().toISOString() })
-        .eq("id", credential.id);
+        .eq("id", credential.id)
+        .or(`last_used_at.is.null,last_used_at.lt.${activityCutoff}`);
+      if (activityError) {
+        console.error("Credential activity timestamp update failed:", activityError.message);
+      }
     } else {
       const expectedSecret = process.env.TELEMETRY_SECRET;
       if (!expectedSecret) return res.status(500).json({ error: "Server authentication is not configured" });
@@ -183,33 +214,39 @@ export default async function handler(req, res) {
     if (accountId) {
       const connectedAt = data.recorded_at || new Date().toISOString();
       const { data: onboardingRow, error: onboardingReadError } = await supabase
-        .from("device_onboarding").select("status")
+        .from("device_onboarding").select("status, last_seen_at")
         .eq("account_id", accountId).eq("node_id", data.node_id).maybeSingle();
 
       if (!onboardingReadError) {
         const wasConnected = onboardingRow?.status === "agent_connected";
-        const update = {
-          account_id: accountId,
-          node_id: data.node_id,
-          status: "agent_connected",
-          last_seen_at: connectedAt,
-          updated_at: connectedAt
-        };
-        if (!wasConnected) update.agent_connected_at = connectedAt;
-        const { error: stateError } = await supabase.from("device_onboarding")
-          .upsert(update, { onConflict: "account_id,node_id" });
-        if (stateError) {
-          console.error("Onboarding connection state update failed:", stateError.message);
-        } else if (!wasConnected) {
-          const { error: eventError } = await supabase.from("device_onboarding_events").insert({
+        const lastSeenMs = onboardingRow?.last_seen_at ? Date.parse(onboardingRow.last_seen_at) : 0;
+        const shouldRefreshState = !wasConnected || !Number.isFinite(lastSeenMs) ||
+          Date.now() - lastSeenMs >= 60 * 1000;
+
+        if (shouldRefreshState) {
+          const update = {
             account_id: accountId,
             node_id: data.node_id,
-            event_key: randomUUID(),
-            event_type: "agent_connected",
-            metadata: { authentication: "valid_node_credential" },
-            created_at: connectedAt
-          });
-          if (eventError) console.error("Onboarding connection event failed:", eventError.message);
+            status: "agent_connected",
+            last_seen_at: connectedAt,
+            updated_at: connectedAt
+          };
+          if (!wasConnected) update.agent_connected_at = connectedAt;
+          const { error: stateError } = await supabase.from("device_onboarding")
+            .upsert(update, { onConflict: "account_id,node_id" });
+          if (stateError) {
+            console.error("Onboarding connection state update failed:", stateError.message);
+          } else if (!wasConnected) {
+            const { error: eventError } = await supabase.from("device_onboarding_events").upsert({
+              account_id: accountId,
+              node_id: data.node_id,
+              event_key: stableEventKey(accountId, data.node_id, "agent_connected"),
+              event_type: "agent_connected",
+              metadata: { authentication: "valid_node_credential" },
+              created_at: connectedAt
+            }, { onConflict: "account_id,node_id,event_key", ignoreDuplicates: true });
+            if (eventError) console.error("Onboarding connection event failed:", eventError.message);
+          }
         }
       } else {
         console.error("Onboarding connection lookup failed:", onboardingReadError.message);
