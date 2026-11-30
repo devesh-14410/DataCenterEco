@@ -7,7 +7,7 @@ import { supabase } from '@/lib/supabase';
 import type { DashboardView, LogPacket, Page } from '@/lib/types';
 import {
   Activity, BarChart3, Terminal, Zap, Gauge, Wind, DollarSign, Power, Copy, Check, Cpu, Server, AlertTriangle,
-  ShieldCheck,
+  ShieldCheck, CheckCircle2, CircleAlert, Database, RefreshCw,
 } from 'lucide-react';
 
 const MAX_POINTS = 30;
@@ -38,7 +38,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
   const [savings, setSavings] = useState(0);
   const [copyState, setCopyState] = useState(false);
   const [copyLoading, setCopyLoading] = useState(false);
-  const [agentNodeId, setAgentNodeId] = useState('ecovolt-node-01');
+  const [agentNodeId, setAgentNodeId] = useState('Devesh-HP-Omen-Hybrid-Node');
   const [agentToken, setAgentToken] = useState('');
   const [tokenLoading, setTokenLoading] = useState(false);
   const [tokenError, setTokenError] = useState('');
@@ -243,6 +243,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
         {view === 'live' && <ClientTelemetryPanel />}
         {view === 'analytics' && <ClientAnalyticsView />}
         {view === 'api' && <ApiView
+            isAdmin={isAdmin}
             copyScript={copyScript}
             downloadScript={downloadScript}
             copyState={copyState}
@@ -588,7 +589,8 @@ function StatBox({ icon, label, value, accent }: { icon: React.ReactNode; label:
 }
 
 /* ---------- API View ---------- */
-function ApiView({ copyScript, downloadScript, copyState, copyLoading, logs, agentNodeId, setAgentNodeId, agentToken, tokenLoading, tokenError, generateAgentToken }: {
+function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, logs, agentNodeId, setAgentNodeId, agentToken, tokenLoading, tokenError, generateAgentToken }: {
+  isAdmin: boolean;
   copyScript: () => void;
   downloadScript: () => void;
   copyState: boolean;
@@ -608,6 +610,8 @@ function ApiView({ copyScript, downloadScript, copyState, copyLoading, logs, age
         <h1 className="text-xl font-bold text-ink-100">API & Script Hub</h1>
         <p className="text-sm text-ink-400">Generate a private node credential and run the monitoring-only Python agent.</p>
       </div>
+
+      <IntegrationStatusPanel isAdmin={isAdmin} agentNodeId={agentNodeId} />
 
       <div className="grid gap-5 lg:grid-cols-2">
         {/* python script */}
@@ -667,6 +671,145 @@ function ApiView({ copyScript, downloadScript, copyState, copyLoading, logs, age
         </div>
       </div>
     </div>
+  );
+}
+
+
+/* ---------- Live backend integration verification ---------- */
+type IntegrationCheck = {
+  id: string;
+  label: string;
+  status: string;
+  detail: string;
+};
+
+function IntegrationStatusPanel({ isAdmin, agentNodeId }: { isAdmin: boolean; agentNodeId: string }) {
+  const [checks, setChecks] = useState<IntegrationCheck[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [lastChecked, setLastChecked] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const timeout = window.setTimeout(async () => {
+      setLoading(true);
+      setError('');
+      try {
+        const { data: authData, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        const accessToken = authData.session?.access_token;
+        if (!accessToken) throw new Error('Sign in again to verify the backend connection.');
+
+        const params = new URLSearchParams();
+        if (agentNodeId.trim()) params.set('node_id', agentNodeId.trim());
+        const response = await fetch(`/api/integration-status?${params.toString()}`, {
+          method: 'GET',
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const result = await response.json();
+        if (!response.ok && !Array.isArray(result.checks)) {
+          throw new Error(result.error || 'Backend verification request failed.');
+        }
+        if (active) {
+          const browserConfigured = Boolean(import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY);
+          const browserCheck: IntegrationCheck = {
+            id: 'browser_supabase',
+            label: 'Browser Supabase configuration',
+            status: browserConfigured ? 'verified' : 'missing',
+            detail: browserConfigured
+              ? 'The public Supabase URL and publishable/anon key are available to the app.'
+              : 'VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY is missing from this Preview build.',
+          };
+          setChecks([browserCheck, ...(Array.isArray(result.checks) ? result.checks : [])]);
+          setLastChecked(new Date().toISOString());
+          if (!response.ok) setError(result.error || 'Some backend checks could not run.');
+        }
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : 'Backend verification failed.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    }, 450);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [agentNodeId, isAdmin, refreshKey]);
+
+  const statusLabel = (status: string) => ({
+    verified: 'VERIFIED',
+    ready: 'READY',
+    connected: 'CONNECTED',
+    live: 'LIVE',
+    stale: 'STALE',
+    not_seen: 'NOT SEEN',
+    not_generated: 'NOT GENERATED',
+    revoked: 'REVOKED',
+    not_provisioned: 'NEEDS SETUP',
+    missing: 'MISSING',
+    error: 'ERROR',
+    not_checked: 'NOT CHECKED',
+  }[status] || status.replaceAll('_', ' ').toUpperCase());
+
+  const isGood = (status: string) => ['verified', 'ready', 'connected', 'live'].includes(status);
+  const isWarning = (status: string) => ['stale', 'not_seen', 'not_generated', 'revoked', 'not_provisioned', 'not_checked'].includes(status);
+
+  return (
+    <section className="card-surface rounded-xl p-5" aria-live="polite">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-ink-100">
+            <Database size={16} className="text-volt-500" /> Live Integration Verification
+          </h2>
+          <p className="mt-1 text-xs text-ink-400">
+            {isAdmin ? 'Admin system checks · server-side configuration and database connectivity' : 'Client account checks · your account, node credential and telemetry only'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setRefreshKey((value) => value + 1)}
+          disabled={loading}
+          className="btn-ghost inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs disabled:opacity-50"
+        >
+          <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+          {loading ? 'Checking…' : 'Run checks again'}
+        </button>
+      </div>
+
+      {error && <p role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/5 p-3 text-xs text-red-300">{error}</p>}
+
+      {loading && checks.length === 0 ? (
+        <p className="mt-4 text-sm text-ink-400">Checking authenticated backend connectivity…</p>
+      ) : (
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {checks.map((check) => {
+            const good = isGood(check.status);
+            const warning = isWarning(check.status);
+            const tone = good ? 'border-volt-500/30 bg-volt-500/5 text-volt-400' : warning ? 'border-amber-500/30 bg-amber-500/5 text-amber-300' : 'border-red-500/30 bg-red-500/5 text-red-300';
+            return (
+              <div key={check.id} className={`rounded-lg border p-3 ${tone}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-ink-100">{check.label}</p>
+                  {good ? <CheckCircle2 size={15} /> : <CircleAlert size={15} />}
+                </div>
+                <p className="mt-2 text-[11px] font-bold tracking-wider">{statusLabel(check.status)}</p>
+                <p className="mt-1 text-xs text-ink-400">{check.detail}</p>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[11px] text-ink-500">
+          {lastChecked ? `Last checked: ${new Date(lastChecked).toLocaleString()}` : 'Waiting for verification'}
+        </p>
+        <p className="text-[11px] text-ink-500">Read-only checks · no token creation, telemetry writes or hardware changes</p>
+      </div>
+    </section>
   );
 }
 
