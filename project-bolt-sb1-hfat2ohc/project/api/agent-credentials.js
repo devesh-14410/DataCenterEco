@@ -23,9 +23,14 @@ export default async function handler(req, res) {
     const { data: authData, error: authError } = await supabase.auth.getUser(match[1]);
     if (authError || !authData.user) return res.status(401).json({ error: "Invalid or expired session" });
 
-    const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+    let body = req.body;
+    if (typeof body === "string") {
+      try { body = JSON.parse(body); }
+      catch { return res.status(400).json({ error: "Invalid JSON payload" }); }
+    }
     const nodeId = typeof body?.node_id === "string" ? body.node_id.trim() : "";
-    if (!nodeId || nodeId.length > 128) {
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+        !nodeId || nodeId.length > 128 || /[\\x00-\\x1f]/.test(nodeId)) {
       return res.status(400).json({ error: "A valid node_id (1–128 characters) is required" });
     }
 
@@ -35,9 +40,11 @@ export default async function handler(req, res) {
       .eq("user_id", authData.user.id)
       .maybeSingle();
 
-    if (accountError || !account) {
-      return res.status(403).json({ error: "Customer account is not provisioned" });
+    if (accountError) {
+      console.error("Agent credential account lookup failed:", accountError.message);
+      return res.status(500).json({ error: "Unable to resolve customer account" });
     }
+    if (!account) return res.status(403).json({ error: "Customer account is not provisioned" });
 
     const token = randomBytes(32).toString("base64url");
     const tokenHash = createHash("sha256").update(token).digest("hex");
