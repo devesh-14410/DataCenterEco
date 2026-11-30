@@ -18,6 +18,7 @@ import urllib.request
 import psutil
 
 ECOVOLT_ENDPOINT = os.environ.get("ECOVOLT_ENDPOINT", "https://ecovoltofficial.in/api/telemetry")
+ECOVOLT_NODE_ID = ""  # Compatibility marker used by the existing dashboard Script Hub.
 INTERVAL_SECONDS = max(5, int(os.environ.get("ECOVOLT_INTERVAL_SECONDS", "5")))
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "EcoVolt"
 TOKEN_FILE = APP_DIR / "agent-token.bin"
@@ -185,6 +186,10 @@ def send_packet(token, hardware):
         "Accept": "application/json",
         "Authorization": "Bearer " + token
     }
+    # Optional Preview-only bypass; never embed this value in the installer.
+    vercel_bypass_secret = os.environ.get("ECOVOLT_VERCEL_BYPASS_SECRET", "").strip()
+    if vercel_bypass_secret:
+        headers["x-vercel-protection-bypass"] = vercel_bypass_secret
     request = urllib.request.Request(
         ECOVOLT_ENDPOINT,
         data=json.dumps(payload, allow_nan=False).encode("utf-8"),
