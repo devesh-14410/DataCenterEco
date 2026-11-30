@@ -15,7 +15,7 @@ export default async function handler(req, res) {
 
   try {
     const authorization = req.headers.authorization || "";
-    const match = authorization.match(/^Bearer\\s+(.+)$/i);
+    const match = authorization.match(/^Bearer\s+(.+)$/i);
     if (!match) return res.status(401).json({ error: "Authentication required" });
 
     const supabase = getSupabaseClient();
@@ -30,7 +30,7 @@ export default async function handler(req, res) {
       catch { return res.status(400).json({ error: "Invalid JSON payload" }); }
     }
     const nodeId = typeof body?.node_id === "string" ? body.node_id.trim() : "";
-    if (!nodeId || nodeId.length > 128 || /[\\x00-\\x1f]/.test(nodeId)) {
+    if (!nodeId || nodeId.length > 128 || /[\x00-\x1f]/.test(nodeId)) {
       return res.status(400).json({ error: "A valid node_id is required" });
     }
 
