@@ -281,7 +281,7 @@ def setup_window():
     token_entry = tk.Entry(form, show="•", font=("Segoe UI", 10))
     token_entry.pack(fill="x", pady=(4, 6), ipady=5)
 
-    status = "Credential already installed" if TOKEN_FILE.exists() else "Token is encrypted for this Windows user."
+    status = "Existing encrypted credential found" if TOKEN_FILE.exists() else "Your token will be encrypted locally."
     tk.Label(root, text=status, fg="#9aa8b4", bg="#101820",
              font=("Segoe UI", 8)).pack(pady=(4, 8))
 
@@ -350,7 +350,7 @@ def setup_window():
             messagebox.showinfo(
                 "EcoVolt connected",
                 "Setup completed. Your token is encrypted for this Windows account. "
-                "The monitoring agent has been started and will run at future sign-ins."
+                "The monitoring agent launch was requested and it will run at future sign-ins. " "Verify that this device appears LIVE in your EcoVolt dashboard."
             )
         except Exception as error:
             messagebox.showerror("Setup failed", f"EcoVolt could not finish setup:\n{error}")
