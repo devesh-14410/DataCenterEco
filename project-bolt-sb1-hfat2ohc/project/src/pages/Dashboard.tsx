@@ -614,6 +614,7 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
   const [startCommandCopied, setStartCommandCopied] = useState(false);
   const [downloadReady, setDownloadReady] = useState(false);
   const [downloadedAgentFile, setDownloadedAgentFile] = useState('');
+  const [downloadedPowerShellFile, setDownloadedPowerShellFile] = useState('');
   const [onboardingState, setOnboardingState] = useState<any>(null);
   const [onboardingEvents, setOnboardingEvents] = useState<any[]>([]);
   const [onboardingError, setOnboardingError] = useState('');
@@ -701,24 +702,75 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
     }
   }
 
+  function saveTextDownload(fileName: string, contents: string, mimeType: string) {
+    const blob = new Blob([contents], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function buildPowerShellLauncher(agentFileName: string) {
+    return [
+      '# EcoVolt customer agent launcher',
+      '# Monitoring only. This script does not change hardware settings.',
+      "$ErrorActionPreference = 'Stop'",
+      'Set-StrictMode -Version Latest',
+      '$agentFileName = ' + JSON.stringify(agentFileName),
+      '$agentPath = Join-Path $PSScriptRoot $agentFileName',
+      'if (-not (Test-Path -LiteralPath $agentPath -PathType Leaf)) { throw "EcoVolt agent file not found beside this launcher: $agentPath" }',
+      '$pythonCommand = Get-Command py -ErrorAction SilentlyContinue',
+      '$pythonArgs = @("-3")',
+      'if (-not $pythonCommand) {',
+      '  $pythonCommand = Get-Command python -ErrorAction SilentlyContinue',
+      '  $pythonArgs = @()',
+      '}',
+      'if (-not $pythonCommand) { throw "Python 3 was not found. Install Python 3 from https://www.python.org/downloads/windows/ and enable the Python launcher or PATH, then retry." }',
+      'Write-Host "EcoVolt agent: $agentPath" -ForegroundColor Cyan',
+      'Write-Host "Checking psutil dependency..." -ForegroundColor Cyan',
+      '& $pythonCommand.Source @pythonArgs -m pip install --user psutil',
+      'if ($LASTEXITCODE -ne 0) { throw "psutil installation failed. The agent was not started." }',
+      '& $pythonCommand.Source @pythonArgs $agentPath',
+      'if ($LASTEXITCODE -ne 0) { throw "EcoVolt agent exited with code $LASTEXITCODE." }',
+    ].join("\r\n") + "\r\n";
+  }
+
   async function downloadAndPrepare() {
+    setDownloadReady(false);
+    setStartCommandCopied(false);
+    setDownloadedAgentFile('');
+    setDownloadedPowerShellFile('');
     const downloadedFile = await downloadScript();
     if (!downloadedFile) return;
+    const safeNodeId = agentNodeId.trim().replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) || 'device';
+    const timestamp = Date.now().toString(36);
+    const launcherFile = 'ecovolt_start_' + safeNodeId + '_' + timestamp + '.ps1';
+    try {
+      saveTextDownload(launcherFile, buildPowerShellLauncher(downloadedFile), 'text/plain;charset=utf-8');
+    } catch (error) {
+      setOnboardingError(error instanceof Error ? error.message : 'PowerShell launcher download failed.');
+      return;
+    }
     setDownloadedAgentFile(downloadedFile);
+    setDownloadedPowerShellFile(launcherFile);
     try {
       await onboardingRequest('agent_downloaded', agentNodeId.trim());
       await refreshOnboarding(agentNodeId.trim());
     } catch (error) {
       setOnboardingError(error instanceof Error ? error.message : 'Agent download step could not be saved.');
     }
-    setDownloadReady(true);
-    const command = `$ErrorActionPreference = 'Stop'; $agent = Join-Path $env:USERPROFILE 'Downloads\\${downloadedFile}'; if (-not (Test-Path -LiteralPath $agent)) { throw \"Downloaded agent not found: $agent\" }; python -m pip install --user psutil; if ($LASTEXITCODE -ne 0) { throw 'psutil installation failed; agent was not started.' }; python $agent`;
+    const command = "$launcher = Join-Path $env:USERPROFILE 'Downloads\\" + launcherFile + "'; if (-not (Test-Path -LiteralPath $launcher)) { throw \"EcoVolt launcher not found: $launcher\" }; & $launcher";
     try {
       await navigator.clipboard.writeText(command);
       setStartCommandCopied(true);
     } catch {
       setStartCommandCopied(false);
     }
+    setDownloadReady(true);
   }
 
   return (
@@ -777,9 +829,11 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
             {downloadReady && (
               <div className="rounded-lg border border-volt-500/25 bg-volt-500/5 p-3">
                 <p className="text-xs font-semibold text-volt-400">Agent download started — check your browser Downloads</p>
-                <p className="mt-1 text-xs text-ink-300">Downloaded file: <code>{downloadedAgentFile}</code>. {startCommandCopied ? 'PowerShell start command copied. Open PowerShell and paste it.' : 'Open PowerShell and run the exact command shown below.'}</p>
-                <code className="mt-2 block break-all text-[11px] text-ink-200">{`$ErrorActionPreference = 'Stop'; $agent = Join-Path $env:USERPROFILE 'Downloads\\${downloadedAgentFile}'; if (-not (Test-Path -LiteralPath $agent)) { throw "Downloaded agent not found: $agent" }; python -m pip install --user psutil; if ($LASTEXITCODE -ne 0) { throw 'psutil installation failed; agent was not started.' }; python $agent`}</code>
-                <p className="mt-2 text-[11px] text-ink-500">When prompted, paste the private node credential into the local terminal. The agent always sends telemetry to EcoVolt's stable production API domain, not a protected Preview URL, so customer devices do not need a Vercel bypass secret. Preview and Production currently share the same Supabase database in this project.</p>
+                <p className="mt-1 text-xs text-ink-300">Python agent: <code>{downloadedAgentFile}</code></p>
+                <p className="mt-1 text-xs text-ink-300">PowerShell launcher: <code>{downloadedPowerShellFile}</code></p>
+                <p className="mt-2 text-xs text-volt-400">{startCommandCopied ? 'Matching PowerShell launcher command copied. Open PowerShell and paste it.' : 'Open PowerShell and run the exact launcher command shown below.'}</p>
+                <code className="mt-2 block break-all text-[11px] text-ink-200">{`$launcher = Join-Path $env:USERPROFILE 'Downloads\\${downloadedPowerShellFile}'; if (-not (Test-Path -LiteralPath $launcher)) { throw "EcoVolt launcher not found: $launcher" }; & $launcher`}</code>
+                <p className="mt-2 text-[11px] text-ink-500">Keep both downloaded files in the same folder. The PowerShell launcher checks for Python 3, installs the required psutil dependency, then starts the matching agent. When prompted, paste the private node credential into the local terminal. The launcher does not bypass Windows execution policy; if Windows blocks it, do not weaken your security settings—use the manual Python command from the setup guide or ask your administrator. The agent sends telemetry to EcoVolt's stable production API domain and does not require a Vercel bypass secret.</p>
               </div>
             )}
           </div>
