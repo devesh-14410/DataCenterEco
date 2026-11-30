@@ -41,6 +41,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
   const [agentNodeId, setAgentNodeId] = useState('ecovolt-node-01');
   const [agentToken, setAgentToken] = useState('');
   const [tokenLoading, setTokenLoading] = useState(false);
+  const [revokeLoading, setRevokeLoading] = useState(false);
   const [tokenError, setTokenError] = useState('');
 
   const tick = useRef(0);
@@ -173,6 +174,34 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
     }
   }
 
+  async function revokeAgentToken() {
+    if (!window.confirm(`Revoke the server-side credential for "${agentNodeId.trim()}"? This stops authenticated telemetry from this node. The local scheduled task must still be removed on the Windows device using Disconnect.`)) return;
+    setRevokeLoading(true);
+    setTokenError('');
+    try {
+      const { data: authData } = await supabase.auth.getSession();
+      const accessToken = authData.session?.access_token;
+      if (!accessToken) throw new Error('Please sign in again before revoking a device credential.');
+
+      const response = await fetch('/api/agent-credentials/revoke', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ node_id: agentNodeId.trim() }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to revoke device credential.');
+      setAgentToken('');
+      setTokenError('Server credential revoked. Remove the local scheduled task on the Windows device using Disconnect.');
+    } catch (error) {
+      setTokenError(error instanceof Error ? error.message : 'Unable to revoke device credential.');
+    } finally {
+      setRevokeLoading(false);
+    }
+  }
+
   return (
     <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-[1500px] gap-0 px-3 sm:px-5">
       {/* Sidebar */}
@@ -254,6 +283,8 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
             tokenLoading={tokenLoading}
             tokenError={tokenError}
             generateAgentToken={generateAgentToken}
+            revokeAgentToken={revokeAgentToken}
+            revokeLoading={revokeLoading}
           />}
       </main>
 
@@ -588,7 +619,7 @@ function StatBox({ icon, label, value, accent }: { icon: React.ReactNode; label:
 }
 
 /* ---------- API View ---------- */
-function ApiView({ copyScript, downloadScript, copyState, copyLoading, logs, agentNodeId, setAgentNodeId, agentToken, tokenLoading, tokenError, generateAgentToken }: {
+function ApiView({ copyScript, downloadScript, copyState, copyLoading, logs, agentNodeId, setAgentNodeId, agentToken, tokenLoading, tokenError, generateAgentToken, revokeAgentToken, revokeLoading }: {
   copyScript: () => void;
   downloadScript: () => void;
   copyState: boolean;
@@ -600,6 +631,8 @@ function ApiView({ copyScript, downloadScript, copyState, copyLoading, logs, age
   tokenLoading: boolean;
   tokenError: string;
   generateAgentToken: () => void;
+  revokeAgentToken: () => void;
+  revokeLoading: boolean;
 }) {
   void logs;
   return (
@@ -636,9 +669,14 @@ function ApiView({ copyScript, downloadScript, copyState, copyLoading, logs, age
           <div className="space-y-3 p-4">
             <label className="block text-xs text-ink-300" htmlFor="agent-node-id">Hardware node ID</label>
             <input id="agent-node-id" value={agentNodeId} onChange={(event) => setAgentNodeId(event.target.value)} maxLength={128} className="input-field w-full" />
-            <button onClick={generateAgentToken} disabled={tokenLoading || !agentNodeId.trim()} className="btn-volt rounded-md px-3 py-2 text-xs disabled:opacity-50">
-              {tokenLoading ? 'Generating…' : 'Generate / Rotate Node Token'}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button onClick={generateAgentToken} disabled={tokenLoading || revokeLoading || !agentNodeId.trim()} className="btn-volt rounded-md px-3 py-2 text-xs disabled:opacity-50">
+                {tokenLoading ? 'Generating…' : 'Generate / Rotate Node Token'}
+              </button>
+              <button type="button" onClick={revokeAgentToken} disabled={tokenLoading || revokeLoading || !agentNodeId.trim()} className="rounded-md border border-red-500/40 px-3 py-2 text-xs text-red-300 hover:bg-red-500/10 disabled:opacity-50">
+                {revokeLoading ? 'Revoking…' : 'Revoke Device Token'}
+              </button>
+            </div>
             {tokenError && <p role="alert" className="text-xs text-red-400">{tokenError}</p>}
             {agentToken && (
               <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
@@ -648,6 +686,7 @@ function ApiView({ copyScript, downloadScript, copyState, copyLoading, logs, age
               </div>
             )}
             <p className="text-xs text-ink-400">The downloaded agent is configured for this environment and node ID. Protected Preview deployments may require a local Vercel automation bypass secret; it is read from the machine environment and is never embedded in the downloaded file. Production downloads do not need a Preview bypass secret. Generating a new token for this node invalidates its previous token.</p>
+            <p className="text-xs text-ink-400">Revocation blocks this node's token on the server. It does not remove the Windows scheduled task; use Disconnect on that device to remove the local task and encrypted token.</p>
             <p className="text-xs text-ink-400">Keep the token private. Do not paste it into GitHub, screenshots, or support chats.</p>
             <p className="text-xs text-ink-400">Monitoring only: no hardware settings are changed. Unsupported GPU sensors are reported as unavailable, never simulated.</p>
           </div>
