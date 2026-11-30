@@ -739,20 +739,23 @@ function IntegrationStatusPanel({ isAdmin, agentNodeId }: { isAdmin: boolean; ag
     };
   }, [agentNodeId, isAdmin, refreshKey]);
 
-  const statusLabel = (status: string) => ({
-    verified: 'VERIFIED',
-    ready: 'READY',
-    connected: 'CONNECTED',
-    live: 'LIVE',
-    stale: 'STALE',
-    not_seen: 'NOT SEEN',
-    not_generated: 'NOT GENERATED',
-    revoked: 'REVOKED',
-    not_provisioned: 'NEEDS SETUP',
-    missing: 'MISSING',
-    error: 'ERROR',
-    not_checked: 'NOT CHECKED',
-  }[status] || status.replaceAll('_', ' ').toUpperCase());
+  const statusLabel = (status: string) => {
+    const labels: Record<string, string> = {
+      verified: 'VERIFIED',
+      ready: 'READY',
+      connected: 'CONNECTED',
+      live: 'LIVE',
+      stale: 'STALE',
+      not_seen: 'NOT SEEN',
+      not_generated: 'NOT GENERATED',
+      revoked: 'REVOKED',
+      not_provisioned: 'NEEDS SETUP',
+      missing: 'MISSING',
+      error: 'ERROR',
+      not_checked: 'NOT CHECKED',
+    };
+    return labels[status] || status.replace(/_/g, ' ').toUpperCase();
+  };
 
   const isGood = (status: string) => ['verified', 'ready', 'connected', 'live'].includes(status);
   const isWarning = (status: string) => ['stale', 'not_seen', 'not_generated', 'revoked', 'not_provisioned', 'not_checked'].includes(status);
