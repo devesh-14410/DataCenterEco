@@ -18,9 +18,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install build dependencies
@@ -37,7 +37,7 @@ jobs:
         run: |
           python -c "import hashlib,pathlib; p=pathlib.Path('dist/EcoVoltAgent.exe'); digest=hashlib.sha256(p.read_bytes()).hexdigest(); pathlib.Path('dist/EcoVoltAgent.exe.sha256').write_text(f'{digest}  {p.name}\n', encoding='ascii'); print(f'SHA256 {p.name}: {digest}')"
       - name: Upload installer and checksum
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: EcoVolt-Windows-Installer
           path: |
