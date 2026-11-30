@@ -17,7 +17,7 @@ import urllib.request
 
 import psutil
 
-ECOVOLT_ENDPOINT = os.environ.get("ECOVOLT_ENDPOINT", "https://ecovoltofficial.in/api/telemetry")
+ECOVOLT_ENDPOINT = "https://ecovoltofficial.in/api/telemetry"  # Fixed trusted HTTPS destination; never accept an environment override.
 ECOVOLT_NODE_ID = ""  # Compatibility marker used by the existing dashboard Script Hub.
 INTERVAL_SECONDS = max(5, int(os.environ.get("ECOVOLT_INTERVAL_SECONDS", "5")))
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "EcoVolt"
@@ -296,11 +296,6 @@ def setup_window():
             return
         try:
             APP_DIR.mkdir(parents=True, exist_ok=True)
-            subprocess.run(
-                ["schtasks", "/End", "/TN", TASK_NAME],
-                check=False, capture_output=True, text=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            )
             if getattr(sys, "frozen", False):
                 source_exe = Path(sys.executable)
                 if source_exe.resolve() != APP_EXE.resolve():
@@ -320,9 +315,15 @@ def setup_window():
             )
             task_existed = task_query.returncode == 0
             temporary_token_file = TOKEN_FILE.with_suffix(".tmp")
-            temporary_token_file.write_bytes(encrypted)
-            temporary_token_file.replace(TOKEN_FILE)
             try:
+                # Stop the old task only inside the rollback-protected section.
+                subprocess.run(
+                    ["schtasks", "/End", "/TN", TASK_NAME],
+                    check=False, capture_output=True, text=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                )
+                temporary_token_file.write_bytes(encrypted)
+                temporary_token_file.replace(TOKEN_FILE)
                 node_file.write_text(node_id, encoding="utf-8")
                 install_task()
             except Exception:
