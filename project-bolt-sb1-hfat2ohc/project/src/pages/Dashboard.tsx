@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { LogoLockup } from '@/components/Logo';
 import { LiveChart, type ChartPoint } from '@/components/LiveChart';
 import { Blockwall } from '@/components/Blockwall';
@@ -23,72 +23,8 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
   useEffect(() => {
     if (isAdmin) setView('master');
   }, [isAdmin]);
-  const [aiActive, setAiActive] = useState(false);
-
-  // base simulated metrics
-  const [gpuTemp, setGpuTemp] = useState(64);
-  const [power, setPower] = useState(450);
-  const [fan, setFan] = useState(4200);
-
-  // history
-  const [tempHist, setTempHist] = useState<ChartPoint[]>([]);
-  const [powerHist, setPowerHist] = useState<ChartPoint[]>([]);
-  const [fanHist, setFanHist] = useState<ChartPoint[]>([]);
-  const [logs, setLogs] = useState<LogPacket[]>([]);
-  const [savings, setSavings] = useState(0);
-  const [copyState, setCopyState] = useState(false);
-  const [copyLoading, setCopyLoading] = useState(false);
-  const [agentNodeId, setAgentNodeId] = useState('Devesh-HP-Omen-Hybrid-Node');
-  const [agentToken, setAgentToken] = useState('');
-  const [tokenLoading, setTokenLoading] = useState(false);
-  const [tokenError, setTokenError] = useState('');
-
-  const tick = useRef(0);
-  const savingsRef = useRef(0);
-
-  useEffect(() => {
-    const id = setInterval(() => {
-      tick.current += 1;
-      const t = tick.current;
-      const label = `t${t}`;
-
-      const targetPower = aiActive ? 335 + Math.sin(t / 3) * 6 : 450 + Math.sin(t / 3) * 12 + (Math.random() - 0.5) * 6;
-      const targetTemp = aiActive ? 52 + Math.sin(t / 4) * 2 : 64 + Math.sin(t / 4) * 3 + (Math.random() - 0.5) * 2;
-      const targetFan = aiActive ? 3600 + Math.sin(t / 5) * 120 : 4200 + Math.sin(t / 5) * 180 + (Math.random() - 0.5) * 80;
-
-      setPower((p) => +(p + (targetPower - p) * 0.55).toFixed(1));
-      setGpuTemp((tp) => +(tp + (targetTemp - tp) * 0.5).toFixed(1));
-      setFan((f) => +(f + (targetFan - f) * 0.5).toFixed(0));
-
-      setPowerHist((h) => [...h.slice(-MAX_POINTS + 1), { label, value: targetPower }]);
-      setTempHist((h) => [...h.slice(-MAX_POINTS + 1), { label, value: targetTemp }]);
-      setFanHist((h) => [...h.slice(-MAX_POINTS + 1), { label, value: targetFan }]);
-
-      const packet: LogPacket = {
-        t: new Date().toLocaleTimeString('en-US', { hour12: false }),
-        status: targetPower > 430 ? 'warn' : 'success',
-        gpu_temp: +targetTemp.toFixed(2),
-        power_usage: +targetPower.toFixed(2),
-        fan_speed: +targetFan.toFixed(1),
-      };
-      setLogs((l) => [packet, ...l].slice(0, 40));
-
-      if (aiActive) {
-        // savings accrue at ~$0.18/kW saved per 5s tick, scaled
-        const savedKw = 450 - targetPower;
-        savingsRef.current += savedKw * 0.18 * 8;
-        setSavings(Math.floor(savingsRef.current));
-      }
-    }, 1000);
-
-    return () => clearInterval(id);
-  }, [aiActive]);
-
-  function toggleAi() {
-    setAiActive((v) => !v);
-    if (!aiActive) savingsRef.current = 0;
-    setSavings(0);
-  }
+  // This workspace renders authenticated telemetry only; no demo telemetry loop runs here.
+  const logs: LogPacket[] = [];
 
   async function getConfiguredAgentScript() {
     const response = await fetch('/ecovolt_agent.py', { cache: 'no-store' });
