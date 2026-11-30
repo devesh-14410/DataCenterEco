@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""EcoVolt customer telemetry agent. Sends measured host metrics; unsupported sensors stay null."""
-import getpass
+"""EcoVolt Windows customer agent with per-user DPAPI credential storage."""
+import ctypes
+from ctypes import wintypes
 import json
+import logging
 import os
+from pathlib import Path
 import platform
+import shutil
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -13,8 +18,63 @@ import urllib.request
 import psutil
 
 ECOVOLT_ENDPOINT = os.environ.get("ECOVOLT_ENDPOINT", "https://ecovoltofficial.in/api/telemetry")
-ECOVOLT_NODE_ID = ""  # Set by Script Hub; ECOVOLT_NODE_ID environment variable takes priority.
 INTERVAL_SECONDS = max(5, int(os.environ.get("ECOVOLT_INTERVAL_SECONDS", "5")))
+APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "EcoVolt"
+TOKEN_FILE = APP_DIR / "agent-token.bin"
+LOG_FILE = APP_DIR / "agent.log"
+TASK_NAME = "EcoVoltCustomerTelemetry"
+APP_EXE = APP_DIR / "EcoVoltAgent.exe"
+
+
+def configure_logging():
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        filename=str(LOG_FILE), level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        encoding="utf-8"
+    )
+
+
+class DATA_BLOB(ctypes.Structure):
+    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+
+def _blob(data):
+    buffer = ctypes.create_string_buffer(data)
+    return DATA_BLOB(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_byte))), buffer
+
+
+def dpapi_protect(plaintext):
+    if os.name != "nt":
+        raise RuntimeError("The EcoVolt installer is supported on Windows only.")
+    source, keepalive = _blob(plaintext)
+    output = DATA_BLOB()
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    if not crypt32.CryptProtectData(
+        ctypes.byref(source), "EcoVolt device credential", None, None, None, 0,
+        ctypes.byref(output)
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return ctypes.string_at(output.pbData, output.cbData)
+    finally:
+        ctypes.WinDLL("kernel32", use_last_error=True).LocalFree(output.pbData)
+
+
+def dpapi_unprotect(ciphertext):
+    if os.name != "nt":
+        raise RuntimeError("DPAPI credentials can only be opened on Windows.")
+    source, keepalive = _blob(ciphertext)
+    output = DATA_BLOB()
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    if not crypt32.CryptUnprotectData(
+        ctypes.byref(source), None, None, None, None, 0, ctypes.byref(output)
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return ctypes.string_at(output.pbData, output.cbData).decode("utf-8")
+    finally:
+        ctypes.WinDLL("kernel32", use_last_error=True).LocalFree(output.pbData)
 
 
 def run_powershell(command):
@@ -23,27 +83,27 @@ def run_powershell(command):
     try:
         result = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
-            capture_output=True, text=True, timeout=8, check=False
+            capture_output=True, text=True, timeout=8, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
-        pass
+        logging.exception("Hardware discovery command failed")
     return None
 
 
-def discover_hardware():
+def discover_hardware(node_id):
     cpu = platform.processor() or platform.machine()
     gpu = run_powershell(
         "Get-CimInstance Win32_VideoController | "
         "Select-Object -First 1 -ExpandProperty Name"
     )
     return {
-        "node_id": os.environ.get("ECOVOLT_NODE_ID") or ECOVOLT_NODE_ID or input("EcoVolt Node ID: ").strip() or socket.gethostname(),
-        "hardware_type": ", ".join(part for part in [cpu, gpu, f"{round(psutil.virtual_memory().total / (1024 ** 3), 1)} GB RAM"] if part),
-        "os": platform.platform(),
-        "cpu_cores": psutil.cpu_count(logical=False),
-        "cpu_threads": psutil.cpu_count(logical=True),
+        "node_id": node_id or socket.gethostname(),
+        "hardware_type": ", ".join(part for part in [
+            cpu, gpu, f"{round(psutil.virtual_memory().total / (1024 ** 3), 1)} GB RAM"
+        ] if part),
     }
 
 
@@ -55,7 +115,7 @@ def read_gpu_engine_peak():
     )
     try:
         return round(float(raw), 2) if raw is not None else None
-    except ValueError:
+    except (ValueError, TypeError):
         return None
 
 
@@ -104,13 +164,8 @@ def send_packet(token, hardware):
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
-        "Authorization": "Bearer " + token.strip()
+        "Authorization": "Bearer " + token
     }
-    # Optional Vercel Preview protection bypass; keep the secret in the local environment only.
-    vercel_bypass_secret = os.environ.get("ECOVOLT_VERCEL_BYPASS_SECRET", "").strip()
-    if vercel_bypass_secret:
-        headers["x-vercel-protection-bypass"] = vercel_bypass_secret
-
     request = urllib.request.Request(
         ECOVOLT_ENDPOINT,
         data=json.dumps(payload, allow_nan=False).encode("utf-8"),
@@ -120,42 +175,160 @@ def send_packet(token, hardware):
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             result = json.loads(response.read().decode("utf-8"))
-            print("[EcoVolt] HTTP", response.status, "|", result.get("node_id"), "|", result.get("last_updated"))
+            logging.info("Telemetry accepted: HTTP %s, node=%s, updated=%s",
+                         response.status, result.get("node_id"), result.get("last_updated"))
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace")
-        print("[EcoVolt] HTTP", error.code, "|", detail)
-        print("[EcoVolt] Response headers:", dict(error.headers.items()))
+        logging.error("Telemetry HTTP %s: %s", error.code, detail[:1000])
         if error.code in (401, 403):
-            raise SystemExit("Agent credential rejected. Check that the node ID matches the Script Hub token.")
+            raise RuntimeError("EcoVolt rejected this device credential. Reconnect the device from your EcoVolt account.")
         if error.code == 400:
-            raise SystemExit(
-                "Request rejected before telemetry was accepted. Check the endpoint and "
-                "request diagnostics above; no token rotation is needed for this response."
-            )
+            raise RuntimeError("EcoVolt rejected the telemetry payload (HTTP 400). Check agent compatibility.")
     except (urllib.error.URLError, TimeoutError) as error:
-        print("[EcoVolt] Network error:", error)
+        logging.warning("Network error; will retry: %s", error)
+
+
+def install_task():
+    command = f'"{APP_EXE}" --run'
+    subprocess.run(
+        ["schtasks", "/Create", "/TN", TASK_NAME, "/SC", "ONLOGON",
+         "/TR", command, "/RL", "LIMITED", "/F"],
+        check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    )
+
+
+def uninstall():
+    subprocess.run(
+        ["schtasks", "/Delete", "/TN", TASK_NAME, "/F"],
+        check=False, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    )
+    try:
+        TOKEN_FILE.unlink(missing_ok=True)
+    except OSError:
+        logging.exception("Could not remove local credential file")
+        raise
+    return True
+
+
+def setup_window():
+    import tkinter as tk
+    from tkinter import messagebox
+
+    root = tk.Tk()
+    root.title("EcoVolt Device Setup")
+    root.geometry("470x330")
+    root.resizable(False, False)
+    root.configure(bg="#101820")
+
+    tk.Label(root, text="ECOVOLT", fg="#62e6b5", bg="#101820",
+             font=("Segoe UI", 18, "bold")).pack(pady=(18, 2))
+    tk.Label(root, text="Secure device onboarding", fg="white", bg="#101820",
+             font=("Segoe UI", 11)).pack(pady=(0, 14))
+
+    form = tk.Frame(root, bg="#101820")
+    form.pack(fill="x", padx=30)
+    tk.Label(form, text="Device / Node ID", fg="white", bg="#101820").pack(anchor="w")
+    node_entry = tk.Entry(form, font=("Segoe UI", 10))
+    node_entry.pack(fill="x", pady=(4, 12), ipady=5)
+    tk.Label(form, text="One-time device token", fg="white", bg="#101820").pack(anchor="w")
+    token_entry = tk.Entry(form, show="•", font=("Segoe UI", 10))
+    token_entry.pack(fill="x", pady=(4, 6), ipady=5)
+
+    status = "Credential already installed" if TOKEN_FILE.exists() else "Token is encrypted for this Windows user."
+    tk.Label(root, text=status, fg="#9aa8b4", bg="#101820",
+             font=("Segoe UI", 8)).pack(pady=(4, 8))
+
+    def do_install():
+        node_id = node_entry.get().strip()
+        token = token_entry.get().strip()
+        if not node_id or not token:
+            messagebox.showerror("Missing details", "Enter both the Node ID and one-time token.")
+            return
+        if len(node_id) > 120 or any(ord(c) < 32 for c in node_id):
+            messagebox.showerror("Invalid Node ID", "Use a valid device ID (maximum 120 characters).")
+            return
+        try:
+            APP_DIR.mkdir(parents=True, exist_ok=True)
+            source_exe = Path(sys.executable)
+            if source_exe.resolve() != APP_EXE.resolve():
+                shutil.copy2(source_exe, APP_EXE)
+            encrypted = dpapi_protect(token.encode("utf-8"))
+            old_value = TOKEN_FILE.read_bytes() if TOKEN_FILE.exists() else None
+            TOKEN_FILE.write_bytes(encrypted)
+            try:
+                (APP_DIR / "node-id.txt").write_text(node_id, encoding="utf-8")
+                install_task()
+            except Exception:
+                if old_value is None:
+                    TOKEN_FILE.unlink(missing_ok=True)
+                else:
+                    TOKEN_FILE.write_bytes(old_value)
+                raise
+            token_entry.delete(0, tk.END)
+            messagebox.showinfo(
+                "EcoVolt connected",
+                "Setup completed. Your token is encrypted for this Windows account. "
+                "The monitoring agent has been started and will run at future sign-ins."
+            )
+        except Exception as error:
+            messagebox.showerror("Setup failed", f"EcoVolt could not finish setup:\n{error}")
+
+    def do_uninstall():
+        if not messagebox.askyesno(
+            "Remove EcoVolt device",
+            "Stop automatic telemetry and delete this device's locally stored encrypted credential?"
+        ):
+            return
+        try:
+            uninstall()
+            messagebox.showinfo("Device disconnected", "The scheduled agent and local credential were removed.")
+        except Exception as error:
+            messagebox.showerror("Uninstall failed", str(error))
+
+    buttons = tk.Frame(root, bg="#101820")
+    buttons.pack(pady=8)
+    tk.Button(buttons, text="Connect device", command=do_install,
+              bg="#62e6b5", fg="#101820", relief="flat",
+              font=("Segoe UI", 10, "bold"), padx=18, pady=8).pack(side="left", padx=5)
+    tk.Button(buttons, text="Disconnect", command=do_uninstall,
+              bg="#263542", fg="white", relief="flat",
+              font=("Segoe UI", 10), padx=14, pady=8).pack(side="left", padx=5)
+    tk.Label(root, text="Monitoring only • No hardware control • Runs after user sign-in",
+             fg="#82919d", bg="#101820", font=("Segoe UI", 8)).pack(side="bottom", pady=12)
+    root.mainloop()
+
+
+def run_agent():
+    configure_logging()
+    if not TOKEN_FILE.exists():
+        logging.error("No encrypted credential found. Run the installer setup first.")
+        return 2
+    try:
+        token = dpapi_unprotect(TOKEN_FILE.read_bytes())
+        node_id = (APP_DIR / "node-id.txt").read_text(encoding="utf-8").strip()
+        if not token or not node_id:
+            raise RuntimeError("Local device configuration is incomplete.")
+        hardware = discover_hardware(node_id)
+        logging.info("Agent started for node=%s; monitoring only.", node_id)
+        while True:
+            send_packet(token, hardware)
+            time.sleep(INTERVAL_SECONDS)
+    except Exception as error:
+        logging.exception("Agent stopped: %s", error)
+        return 1
 
 
 def main():
-    print("=== EcoVolt Customer Telemetry Agent ===")
-    token = os.environ.get("ECOVOLT_AGENT_TOKEN") or getpass.getpass("Paste your one-time EcoVolt agent token: ").strip()
-    if not token:
-        raise SystemExit("Missing agent token.")
-    hardware = discover_hardware()
-    if not hardware["node_id"]:
-        raise SystemExit("Node ID is required.")
-    print("Node:", hardware["node_id"])
-    print("Hardware:", hardware["hardware_type"])
-    print("Endpoint:", ECOVOLT_ENDPOINT)
-    print("Monitoring only. This agent does not control hardware.")
-    while True:
-        try:
-            send_packet(token, hardware)
-        except KeyboardInterrupt:
-            print("\nEcoVolt agent stopped.")
-            break
-        time.sleep(INTERVAL_SECONDS)
+    if os.name != "nt":
+        raise SystemExit("The packaged EcoVolt installer is for Windows only.")
+    if "--run" in sys.argv:
+        return run_agent()
+    configure_logging()
+    setup_window()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main() or 0)
