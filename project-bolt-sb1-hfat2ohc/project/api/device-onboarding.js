@@ -91,7 +91,7 @@ export default async function handler(req, res) {
     const nodeId = typeof body.node_id === "string" ? body.node_id.trim() : "";
     const action = body.action;
     if (!nodeId || nodeId.length > 128) return send(res, 400, { error: "A valid node_id is required" });
-    if (!["device_detected", "agent_downloaded"].includes(action)) {
+    if (!["device_detected", "credential_created", "agent_downloaded"].includes(action)) {
       return send(res, 400, { error: "Unsupported onboarding action" });
     }
 
@@ -115,10 +115,21 @@ export default async function handler(req, res) {
     const memoryGb = typeof body.memory_gb === "number" && Number.isFinite(body.memory_gb) &&
       body.memory_gb >= 0.25 && body.memory_gb <= 4096 ? body.memory_gb : null;
 
-    const nextStatus = existing?.status || "detected";
+    if (action === "credential_created") {
+      const { data: credential, error: credentialError } = await supabase.from("agent_credentials")
+        .select("id").eq("account_id", account.account_id).eq("node_id", nodeId)
+        .is("revoked_at", null).maybeSingle();
+      if (credentialError || !credential) {
+        return send(res, 409, { error: "An active credential for this device must exist before recording this step" });
+      }
+    }
+
+    const nextStatus = action === "credential_created" ? "credential_created" : (existing?.status || "detected");
     const patch = action === "device_detected"
       ? { platform, cpu_threads: cpuThreads, memory_gb: memoryGb, detected_at: now }
-      : { agent_downloaded_at: now };
+      : action === "credential_created"
+        ? { credential_created_at: now }
+        : { agent_downloaded_at: now };
 
     const { error: upsertError } = await supabase.from("device_onboarding").upsert({
       account_id: account.account_id,

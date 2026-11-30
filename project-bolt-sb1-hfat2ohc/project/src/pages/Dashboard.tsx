@@ -609,25 +609,102 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
   const [detectedDevice, setDetectedDevice] = useState<{ platform: string; cpuThreads: number; memoryGb: number | null } | null>(null);
   const [startCommandCopied, setStartCommandCopied] = useState(false);
   const [downloadReady, setDownloadReady] = useState(false);
+  const [onboardingState, setOnboardingState] = useState<any>(null);
+  const [onboardingEvents, setOnboardingEvents] = useState<any[]>([]);
+  const [onboardingError, setOnboardingError] = useState('');
 
-  function detectDevice() {
+  async function onboardingRequest(action: string, nodeId: string, device?: { platform: string; cpuThreads: number; memoryGb: number | null }) {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) throw error;
+    const accessToken = data.session?.access_token;
+    if (!accessToken) throw new Error('Sign in again to save onboarding progress.');
+    const response = await fetch('/api/device-onboarding', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({
+        action, node_id: nodeId, event_key: crypto.randomUUID(),
+        ...(device ? { platform: device.platform, cpu_threads: device.cpuThreads || null, memory_gb: device.memoryGb } : {}),
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Unable to save onboarding progress.');
+    setOnboardingError('');
+    return result;
+  }
+
+  async function refreshOnboarding(nodeId?: string) {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) throw error;
+    const accessToken = data.session?.access_token;
+    if (!accessToken) return;
+    const suffix = nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : '';
+    const response = await fetch(`/api/device-onboarding${suffix}`, {
+      cache: 'no-store', headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Unable to restore onboarding progress.');
+    setOnboardingState(result.device || null);
+    setOnboardingEvents(Array.isArray(result.events) ? result.events : []);
+    if (result.device) {
+      setAgentNodeId(result.device.node_id);
+      setDetectedDevice({
+        platform: result.device.platform || 'Unknown',
+        cpuThreads: result.device.cpu_threads || 0,
+        memoryGb: result.device.memory_gb ? Number(result.device.memory_gb) : null,
+      });
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    refreshOnboarding().catch((error) => {
+      if (active) setOnboardingError(error instanceof Error ? error.message : 'Onboarding restore failed.');
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!agentToken || !agentNodeId.trim()) return;
+    let active = true;
+    onboardingRequest('credential_created', agentNodeId.trim())
+      .then(() => refreshOnboarding(agentNodeId.trim()))
+      .catch((error) => {
+        if (active) setOnboardingError(error instanceof Error ? error.message : 'Unable to save credential step.');
+      });
+    return () => { active = false; };
+  }, [agentToken, agentNodeId]);
+
+  async function detectDevice() {
     const userAgent = navigator.userAgent;
     const platform = /Windows/i.test(userAgent) ? 'Windows' : /Mac OS/i.test(userAgent) ? 'macOS' : /Linux/i.test(userAgent) ? 'Linux' : navigator.platform || 'Unknown platform';
     const cpuThreads = navigator.hardwareConcurrency || 0;
     const memoryGb = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? null;
-    setDetectedDevice({ platform, cpuThreads, memoryGb });
-    if (!agentNodeId.trim() || agentNodeId === 'Devesh-HP-Omen-Hybrid-Node') {
-      const suffix = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID().slice(0, 8).toUpperCase()
-        : Date.now().toString(36).toUpperCase();
-      setAgentNodeId(`ECOVOLT-${suffix}`);
-    }
+    const suffix = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID().slice(0, 8).toUpperCase()
+      : Date.now().toString(36).toUpperCase();
+    const nextNodeId = !agentNodeId.trim() || agentNodeId === 'Devesh-HP-Omen-Hybrid-Node'
+      ? `ECOVOLT-${suffix}` : agentNodeId.trim();
+    const detected = { platform, cpuThreads, memoryGb };
+    setDetectedDevice(detected);
+    setAgentNodeId(nextNodeId);
     setDownloadReady(false);
+    try {
+      await onboardingRequest('device_detected', nextNodeId, detected);
+      await refreshOnboarding(nextNodeId);
+    } catch (error) {
+      setOnboardingError(error instanceof Error ? error.message : 'Device detection could not be saved.');
+    }
   }
 
   async function downloadAndPrepare() {
     const downloaded = await downloadScript();
     if (!downloaded) return;
+    try {
+      await onboardingRequest('agent_downloaded', agentNodeId.trim());
+      await refreshOnboarding(agentNodeId.trim());
+    } catch (error) {
+      setOnboardingError(error instanceof Error ? error.message : 'Agent download step could not be saved.');
+    }
     setDownloadReady(true);
     const command = 'Set-Location "$env:USERPROFILE\\Downloads"; python -m pip install --user psutil; if ($?) { python .\\ecovolt_agent.py }';
     try {
@@ -714,6 +791,24 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
           </div>
         </div>
         <p className="mt-3 text-xs text-ink-400">Start the local agent first, then run the checks below. LIVE appears only when fresh authenticated telemetry reaches EcoVolt.</p>
+      </section>
+
+      <section className="card-surface rounded-xl p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-ink-100">Saved device onboarding progress</p>
+          <span className="rounded-full bg-volt-500/10 px-2 py-1 text-[10px] font-semibold text-volt-400">
+            {onboardingState?.status ? onboardingState.status.replace(/_/g, ' ').toUpperCase() : 'NOT SAVED'}
+          </span>
+        </div>
+        {onboardingError && <p role="alert" className="mt-2 text-xs text-amber-300">{onboardingError}</p>}
+        {onboardingState ? (
+          <>
+            <p className="mt-2 text-xs text-ink-300">{onboardingState.node_id} · Last updated {new Date(onboardingState.updated_at).toLocaleString()}</p>
+            <p className="mt-1 text-[11px] text-ink-500">{onboardingEvents.length} recent onboarding event(s) loaded from your account history.</p>
+          </>
+        ) : (
+          <p className="mt-2 text-xs text-ink-400">Complete device detection while signed in to save this computer to your account.</p>
+        )}
       </section>
 
       <IntegrationStatusPanel isAdmin={isAdmin} agentNodeId={agentNodeId} />

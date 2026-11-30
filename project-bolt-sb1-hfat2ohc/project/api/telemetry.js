@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import { timingSafeEqual, createHash } from "node:crypto";
+import { timingSafeEqual, createHash, randomUUID } from "node:crypto";
 
 function verifySecret(provided, expected) {
   if (typeof provided !== "string" || typeof expected !== "string") return false;
@@ -177,6 +177,43 @@ export default async function handler(req, res) {
     if (error) {
       console.error("Telemetry insert failed:", error.message);
       return res.status(500).json({ error: "Failed to save telemetry" });
+    }
+
+    // Only a valid account-linked node token can advance onboarding to connected.
+    if (accountId) {
+      const connectedAt = data.recorded_at || new Date().toISOString();
+      const { data: onboardingRow, error: onboardingReadError } = await supabase
+        .from("device_onboarding").select("status")
+        .eq("account_id", accountId).eq("node_id", data.node_id).maybeSingle();
+
+      if (!onboardingReadError) {
+        const wasConnected = onboardingRow?.status === "agent_connected";
+        const update = {
+          account_id: accountId,
+          node_id: data.node_id,
+          status: "agent_connected",
+          last_seen_at: connectedAt,
+          updated_at: connectedAt
+        };
+        if (!wasConnected) update.agent_connected_at = connectedAt;
+        const { error: stateError } = await supabase.from("device_onboarding")
+          .upsert(update, { onConflict: "account_id,node_id" });
+        if (stateError) {
+          console.error("Onboarding connection state update failed:", stateError.message);
+        } else if (!wasConnected) {
+          const { error: eventError } = await supabase.from("device_onboarding_events").insert({
+            account_id: accountId,
+            node_id: data.node_id,
+            event_key: randomUUID(),
+            event_type: "agent_connected",
+            metadata: { authentication: "valid_node_credential" },
+            created_at: connectedAt
+          });
+          if (eventError) console.error("Onboarding connection event failed:", eventError.message);
+        }
+      } else {
+        console.error("Onboarding connection lookup failed:", onboardingReadError.message);
+      }
     }
 
     return res.status(200).json({
