@@ -31,6 +31,12 @@ jobs:
       - name: Type-check and build dashboard
         working-directory: project-bolt-sb1-hfat2ohc/project
         run: npm run build
+      - name: Syntax-check serverless API functions
+        working-directory: project-bolt-sb1-hfat2ohc/project
+        run: |
+          node --check api/telemetry.js
+          node --check api/agent-credentials.js
+          node --check api/agent-credentials/revoke.js
 
   build-windows:
     runs-on: windows-latest
