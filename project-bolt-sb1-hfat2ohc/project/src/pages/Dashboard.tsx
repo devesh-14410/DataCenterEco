@@ -21,6 +21,12 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
   }, [isAdmin]);
   // This workspace renders authenticated telemetry only; no demo telemetry loop runs here.
   const logs: LogPacket[] = [];
+  const [copyState, setCopyState] = useState(false);
+  const [copyLoading, setCopyLoading] = useState(false);
+  const [agentNodeId, setAgentNodeId] = useState('Devesh-HP-Omen-Hybrid-Node');
+  const [agentToken, setAgentToken] = useState('');
+  const [tokenLoading, setTokenLoading] = useState(false);
+  const [tokenError, setTokenError] = useState('');
 
   async function getConfiguredAgentScript() {
     const response = await fetch('/ecovolt_agent.py', { cache: 'no-store' });
