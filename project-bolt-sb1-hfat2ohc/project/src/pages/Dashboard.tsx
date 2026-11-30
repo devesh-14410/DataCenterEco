@@ -129,7 +129,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
     }
   }
 
-  async function downloadScript() {
+  async function downloadScript(): Promise<boolean> {
     try {
       const script = await getConfiguredAgentScript();
       const blob = new Blob([script], { type: 'text/x-python;charset=utf-8' });
@@ -141,8 +141,10 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
+      return true;
     } catch (error) {
       setTokenError(error instanceof Error ? error.message : 'Unable to download agent script.');
+      return false;
     }
   }
 
@@ -588,11 +590,11 @@ function StatBox({ icon, label, value, accent }: { icon: React.ReactNode; label:
   );
 }
 
-/* ---------- API View ---------- */
+/* ---------- Three-step device onboarding ---------- */
 function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, logs, agentNodeId, setAgentNodeId, agentToken, tokenLoading, tokenError, generateAgentToken }: {
   isAdmin: boolean;
   copyScript: () => void;
-  downloadScript: () => void;
+  downloadScript: () => Promise<boolean>;
   copyState: boolean;
   copyLoading: boolean;
   logs: LogPacket[];
@@ -604,71 +606,127 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
   generateAgentToken: () => void;
 }) {
   void logs;
+  const [detectedDevice, setDetectedDevice] = useState<{ platform: string; cpuThreads: number; memoryGb: number | null } | null>(null);
+  const [startCommandCopied, setStartCommandCopied] = useState(false);
+  const [downloadReady, setDownloadReady] = useState(false);
+
+  function detectDevice() {
+    const userAgent = navigator.userAgent;
+    const platform = /Windows/i.test(userAgent) ? 'Windows' : /Mac OS/i.test(userAgent) ? 'macOS' : /Linux/i.test(userAgent) ? 'Linux' : navigator.platform || 'Unknown platform';
+    const cpuThreads = navigator.hardwareConcurrency || 0;
+    const memoryGb = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? null;
+    setDetectedDevice({ platform, cpuThreads, memoryGb });
+    if (!agentNodeId.trim() || agentNodeId === 'Devesh-HP-Omen-Hybrid-Node') {
+      const suffix = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID().slice(0, 8).toUpperCase()
+        : Date.now().toString(36).toUpperCase();
+      setAgentNodeId(`ECOVOLT-${suffix}`);
+    }
+    setDownloadReady(false);
+  }
+
+  async function downloadAndPrepare() {
+    const downloaded = await downloadScript();
+    if (!downloaded) return;
+    setDownloadReady(true);
+    const command = 'Set-Location "$env:USERPROFILE\\Downloads"; python -m pip install --user psutil; if ($?) { python .\\ecovolt_agent.py }';
+    try {
+      await navigator.clipboard.writeText(command);
+      setStartCommandCopied(true);
+    } catch {
+      setStartCommandCopied(false);
+    }
+  }
+
   return (
     <div className="fade-in space-y-5">
       <div>
-        <h1 className="text-xl font-bold text-ink-100">API & Script Hub</h1>
-        <p className="text-sm text-ink-400">Generate a private node credential and run the monitoring-only Python agent.</p>
+        <h1 className="text-xl font-bold text-ink-100">Connect a Device</h1>
+        <p className="text-sm text-ink-400">A simple three-step setup for your monitoring-only EcoVolt agent.</p>
       </div>
+
+      <section className="card-surface rounded-xl p-5">
+        <div className="flex items-center gap-3">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-volt-500/15 text-sm font-bold text-volt-400">1</span>
+          <div>
+            <h2 className="text-sm font-semibold text-ink-100">Connect Device</h2>
+            <p className="text-xs text-ink-400">Identify this computer and assign its unique EcoVolt node ID.</p>
+          </div>
+        </div>
+        <button type="button" onClick={detectDevice} className="btn-volt mt-4 rounded-md px-3 py-2 text-xs">
+          <Cpu size={14} className="mr-1.5 inline" /> {detectedDevice ? 'Refresh device detection' : 'Detect this device'}
+        </button>
+        {detectedDevice && (
+          <div className="mt-3 rounded-lg border border-volt-500/25 bg-volt-500/5 p-3">
+            <p className="text-xs font-semibold text-volt-400">Device environment detected</p>
+            <p className="mt-1 text-xs text-ink-300">{detectedDevice.platform} · {detectedDevice.cpuThreads || 'Unknown'} logical CPU threads{detectedDevice.memoryGb ? ` · approximately ${detectedDevice.memoryGb} GB memory` : ''}</p>
+            <p className="mt-1 text-[11px] text-ink-500">Exact CPU, GPU and sensor discovery is performed by the local agent after it starts; browsers do not expose those details to websites.</p>
+          </div>
+        )}
+        <label className="mt-4 block text-xs text-ink-300" htmlFor="agent-node-id">EcoVolt node ID</label>
+        <input id="agent-node-id" value={agentNodeId} onChange={(event) => { setAgentNodeId(event.target.value); setDownloadReady(false); }} maxLength={128} className="input-field mt-1 w-full" />
+        <p className="mt-1 text-[11px] text-ink-500">Use a unique ID for each computer. Keep it unchanged after creating its credential.</p>
+      </section>
+
+      <section className="card-surface rounded-xl p-5">
+        <div className="flex items-center gap-3">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-volt-500/15 text-sm font-bold text-volt-400">2</span>
+          <div>
+            <h2 className="text-sm font-semibold text-ink-100">Install & Start Agent</h2>
+            <p className="text-xs text-ink-400">Create a private node credential, download the agent and prepare its start command.</p>
+          </div>
+        </div>
+        {!agentToken ? (
+          <button type="button" onClick={generateAgentToken} disabled={!detectedDevice || !agentNodeId.trim() || tokenLoading} className="btn-volt mt-4 rounded-md px-3 py-2 text-xs disabled:opacity-50">
+            {tokenLoading ? 'Creating credential…' : 'Create node credential'}
+          </button>
+        ) : (
+          <div className="mt-4 space-y-3">
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+              <p className="text-xs font-semibold text-amber-300">Private node credential — shown once</p>
+              <code className="mt-2 block break-all text-xs text-ink-100">{agentToken}</code>
+              <button type="button" onClick={() => navigator.clipboard.writeText(agentToken)} className="btn-ghost mt-2 rounded-md px-2 py-1 text-xs">Copy credential</button>
+              <p className="mt-2 text-[11px] text-amber-200/80">Keep it private. Creating another credential for this same node replaces the previous one.</p>
+            </div>
+            <button type="button" onClick={downloadAndPrepare} className="btn-volt rounded-md px-3 py-2 text-xs">
+              <Terminal size={14} className="mr-1.5 inline" /> Download agent + prepare start command
+            </button>
+            {downloadReady && (
+              <div className="rounded-lg border border-volt-500/25 bg-volt-500/5 p-3">
+                <p className="text-xs font-semibold text-volt-400">Agent downloaded to your Downloads folder</p>
+                <p className="mt-1 text-xs text-ink-300">{startCommandCopied ? 'PowerShell start command copied. Open PowerShell and paste it.' : 'Open PowerShell in your Downloads folder and run the start command shown below.'}</p>
+                <code className="mt-2 block break-all text-[11px] text-ink-200">Set-Location "$env:USERPROFILE\\Downloads"; python -m pip install --user psutil; if ($?) {'{'} python .\\ecovolt_agent.py {'}'}</code>
+                <p className="mt-2 text-[11px] text-ink-500">When prompted, paste the private node credential into the local terminal. The website cannot launch software on your computer without your action.</p>
+              </div>
+            )}
+          </div>
+        )}
+        {tokenError && <p role="alert" className="mt-3 text-xs text-red-400">{tokenError}</p>}
+        <p className="mt-3 text-[11px] text-ink-500">The agent is monitoring-only. It does not control hardware. Unsupported GPU sensors remain unavailable rather than being simulated.</p>
+      </section>
+
+      <section className="card-surface rounded-xl p-5">
+        <div className="flex items-center gap-3">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-volt-500/15 text-sm font-bold text-volt-400">3</span>
+          <div>
+            <h2 className="text-sm font-semibold text-ink-100">Verify Connection</h2>
+            <p className="text-xs text-ink-400">EcoVolt checks authenticated agent activity and real telemetry from the backend.</p>
+          </div>
+        </div>
+        <p className="mt-3 text-xs text-ink-400">Start the local agent first, then run the checks below. LIVE appears only when fresh authenticated telemetry reaches EcoVolt.</p>
+      </section>
 
       <IntegrationStatusPanel isAdmin={isAdmin} agentNodeId={agentNodeId} />
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        {/* python script */}
-        <div className="card-surface overflow-hidden rounded-xl">
-          <div className="flex items-center justify-between border-b border-ink-700/60 px-4 py-3">
-            <div className="flex items-center gap-2 text-sm text-ink-200">
-              <Cpu size={15} className="text-volt-500" /> ecovolt_agent.py
-            </div>
-            <div className="flex items-center gap-2">
-              <button onClick={downloadScript} className="btn-ghost rounded-md px-2.5 py-1.5 text-xs">Download</button>
-              <button
-                type="button"
-                onClick={copyScript}
-                disabled={copyLoading}
-                aria-live="polite"
-                className="btn-ghost flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-all duration-100 active:translate-y-px active:scale-[0.97] active:shadow-inner focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-volt-500 disabled:cursor-wait disabled:opacity-60"
-              >
-                {copyLoading
-                  ? 'Copying…'
-                  : copyState
-                    ? <><Check size={13} className="text-volt-500" /> Copied</>
-                    : <><Copy size={13} /> Copy</>}
-              </button>
-            </div>
-          </div>
-          <div className="space-y-3 p-4">
-            <label className="block text-xs text-ink-300" htmlFor="agent-node-id">Hardware node ID</label>
-            <input id="agent-node-id" value={agentNodeId} onChange={(event) => setAgentNodeId(event.target.value)} maxLength={128} className="input-field w-full" />
-            <button onClick={generateAgentToken} disabled={tokenLoading || !agentNodeId.trim()} className="btn-volt rounded-md px-3 py-2 text-xs disabled:opacity-50">
-              {tokenLoading ? 'Generating…' : 'Generate / Rotate Node Token'}
-            </button>
-            {tokenError && <p role="alert" className="text-xs text-red-400">{tokenError}</p>}
-            {agentToken && (
-              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
-                <p className="text-xs font-semibold text-amber-300">Copy this token now — it will not be shown again.</p>
-                <code className="mt-2 block break-all text-xs text-ink-100">{agentToken}</code>
-                <button onClick={() => navigator.clipboard.writeText(agentToken)} className="btn-ghost mt-2 rounded-md px-2 py-1 text-xs">Copy token</button>
-              </div>
-            )}
-            <p className="text-xs text-ink-400">The downloaded agent is configured for this environment and node ID. Protected Preview deployments may require a local Vercel automation bypass secret; it is read from the machine environment and is never embedded in the downloaded file. Production downloads do not need a Preview bypass secret. Generating a new token for this node invalidates its previous token.</p>
-            <p className="text-xs text-ink-400">Keep the token private. Do not paste it into GitHub, screenshots, or support chats.</p>
-            <p className="text-xs text-ink-400">Monitoring only: no hardware settings are changed. Unsupported GPU sensors are reported as unavailable, never simulated.</p>
-          </div>
-        </div>
-
-        {/* measured telemetry fields */}
-        <div className="card-surface rounded-xl p-5">
-          <p className="text-xs uppercase tracking-wider text-ink-400">Telemetry collected</p>
-          <ul className="mt-3 space-y-2 text-sm text-ink-200">
-            <li><code className="text-volt-400">cpu_utilization_percent</code> · measured CPU usage</li>
-            <li><code className="text-volt-400">ram_utilization_percent</code> · measured system RAM usage</li>
-            <li><code className="text-volt-400">gpu_engine_peak_utilization_percent</code> · Windows GPU engine peak; not total GPU usage</li>
-            <li><code className="text-volt-400">gpu_adapter_memory</code> · per-adapter dedicated/shared memory counters when Windows exposes them</li>
-          </ul>
-          <p className="mt-4 text-xs text-ink-400">GPU temperature, total GPU utilization, VRAM percentage and GPU power are null until a verified hardware sensor is available. No random or simulated sensor values are sent.</p>
-          <p className="mt-3 text-xs text-ink-400">The agent monitors only. It does not change hardware settings or run optimization commands.</p>
-        </div>
+      <div className="card-surface rounded-xl p-4">
+        <p className="text-xs font-semibold text-ink-200">What the agent measures</p>
+        <ul className="mt-2 space-y-1.5 text-xs text-ink-300">
+          <li><code className="text-volt-400">cpu_utilization_percent</code> · measured CPU usage</li>
+          <li><code className="text-volt-400">ram_utilization_percent</code> · measured system RAM usage</li>
+          <li><code className="text-volt-400">gpu_engine_peak_utilization_percent</code> · Windows GPU engine peak, not total GPU usage</li>
+          <li><code className="text-volt-400">gpu_adapter_memory</code> · per-adapter memory counters when Windows exposes them</li>
+        </ul>
+        <p className="mt-2 text-[11px] text-ink-500">GPU temperature, total GPU utilization, VRAM percentage and GPU power remain null until a verified sensor is available. No fake sensor values are sent.</p>
       </div>
     </div>
   );
