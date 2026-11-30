@@ -106,7 +106,7 @@ export function Dashboard({ onNavigate }: { onNavigate: (p: Page) => void }) {
       );
     }
 
-    const configuredEndpoint = 'https://ecovoltofficial.in/api/telemetry';
+    const configuredEndpoint = `${window.location.origin}/api/telemetry`;
     return source
       .replace('https://ecovoltofficial.in/api/telemetry', configuredEndpoint)
       .replace('ECOVOLT_NODE_ID = ""', `ECOVOLT_NODE_ID = ${JSON.stringify(agentNodeId.trim())}`);
@@ -664,7 +664,7 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
           </div>
         )}
         <label className="mt-4 block text-xs text-ink-300" htmlFor="agent-node-id">EcoVolt node ID</label>
-        <input id="agent-node-id" value={agentNodeId} onChange={(event) => { setAgentNodeId(event.target.value); setDownloadReady(false); }} maxLength={128} className="input-field mt-1 w-full" />
+        <input id="agent-node-id" value={agentNodeId} onChange={(event) => { setAgentNodeId(event.target.value); setDownloadReady(false); }} disabled={Boolean(agentToken)} maxLength={128} className="input-field mt-1 w-full disabled:cursor-not-allowed disabled:opacity-60" />
         <p className="mt-1 text-[11px] text-ink-500">Use a unique ID for each computer. Keep it unchanged after creating its credential.</p>
       </section>
 
@@ -693,10 +693,10 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
             </button>
             {downloadReady && (
               <div className="rounded-lg border border-volt-500/25 bg-volt-500/5 p-3">
-                <p className="text-xs font-semibold text-volt-400">Agent downloaded to your Downloads folder</p>
+                <p className="text-xs font-semibold text-volt-400">Agent download started — check your browser Downloads</p>
                 <p className="mt-1 text-xs text-ink-300">{startCommandCopied ? 'PowerShell start command copied. Open PowerShell and paste it.' : 'Open PowerShell in your Downloads folder and run the start command shown below.'}</p>
                 <code className="mt-2 block break-all text-[11px] text-ink-200">Set-Location "$env:USERPROFILE\\Downloads"; python -m pip install --user psutil; if ($?) {'{'} python .\\ecovolt_agent.py {'}'}</code>
-                <p className="mt-2 text-[11px] text-ink-500">When prompted, paste the private node credential into the local terminal. The website cannot launch software on your computer without your action.</p>
+                <p className="mt-2 text-[11px] text-ink-500">When prompted, paste the private node credential into the local terminal. If this is a protected Preview, a locally configured Vercel bypass secret may also be required. Preview and Production share the same Supabase database in this project.</p>
               </div>
             )}
           </div>
