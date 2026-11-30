@@ -18,7 +18,7 @@ The agent runs only after the configured Windows user signs in; it is not a Wind
 
 ## Disconnect and cleanup
 
-Use **Disconnect** in the setup window to remove the scheduled task and encrypted local token from that Windows user profile. To block the credential at the server, sign in to the EcoVolt dashboard, open **API & Script Hub**, enter the same Node ID, and choose **Revoke Device Token**. Revocation is account-scoped and prevents further authenticated telemetry from that token. It does not remotely remove the local scheduled task; use Disconnect on the device as well. To remove the remaining executable and logs, close the setup window and delete %LOCALAPPDATA%\\EcoVolt.
+Use **Disconnect** in the setup window to remove the scheduled task and encrypted local token from that Windows user profile. To block the credential at the server, sign in to the EcoVolt dashboard, open **API & Script Hub**, enter the same Node ID, and choose **Revoke Device Token**. Revocation is account-scoped and prevents further authenticated telemetry from that token. It does not remotely remove the local scheduled task; use Disconnect on the device as well. To remove the remaining executable and logs, close the setup window and delete %LOCALAPPDATA%\EcoVolt.
 
 ## Security and limitations
 
