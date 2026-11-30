@@ -232,6 +232,10 @@ def install_task():
 
 def uninstall():
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.run(
+        ["schtasks", "/End", "/TN", TASK_NAME],
+        check=False, capture_output=True, text=True, creationflags=flags
+    )
     deletion = subprocess.run(
         ["schtasks", "/Delete", "/TN", TASK_NAME, "/F"],
         check=False, capture_output=True, text=True, creationflags=flags
@@ -307,18 +311,41 @@ def setup_window():
                 if source_script != APP_SCRIPT.resolve():
                     shutil.copy2(source_script, APP_SCRIPT)
             encrypted = dpapi_protect(token.encode("utf-8"))
+            node_file = APP_DIR / "node-id.txt"
             old_value = TOKEN_FILE.read_bytes() if TOKEN_FILE.exists() else None
+            old_node_id = node_file.read_text(encoding="utf-8") if node_file.exists() else None
+            task_query = subprocess.run(
+                ["schtasks", "/Query", "/TN", TASK_NAME],
+                check=False, capture_output=True, text=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+            task_existed = task_query.returncode == 0
             temporary_token_file = TOKEN_FILE.with_suffix(".tmp")
             temporary_token_file.write_bytes(encrypted)
             temporary_token_file.replace(TOKEN_FILE)
             try:
-                (APP_DIR / "node-id.txt").write_text(node_id, encoding="utf-8")
+                node_file.write_text(node_id, encoding="utf-8")
                 install_task()
             except Exception:
                 if old_value is None:
                     TOKEN_FILE.unlink(missing_ok=True)
                 else:
                     TOKEN_FILE.write_bytes(old_value)
+                if old_node_id is None:
+                    node_file.unlink(missing_ok=True)
+                else:
+                    node_file.write_text(old_node_id, encoding="utf-8")
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                if task_existed:
+                    subprocess.run(
+                        ["schtasks", "/Run", "/TN", TASK_NAME],
+                        check=False, capture_output=True, text=True, creationflags=flags
+                    )
+                else:
+                    subprocess.run(
+                        ["schtasks", "/Delete", "/TN", TASK_NAME, "/F"],
+                        check=False, capture_output=True, text=True, creationflags=flags
+                    )
                 raise
             token_entry.delete(0, tk.END)
             messagebox.showinfo(
