@@ -1,37 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { timingSafeEqual, createHash } from "node:crypto";
 
-// Vercel's automatic JSON parser can reject/consume some agent POST bodies before
-// the handler runs. Read the raw request stream and parse it consistently instead.
-export const config = { api: { bodyParser: false } };
-
-async function readJsonBody(req) {
-  const chunks = [];
-  let totalBytes = 0;
-  for await (const chunk of req) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    totalBytes += buffer.length;
-    if (totalBytes > 64 * 1024) {
-      const error = new Error("Telemetry request body is too large");
-      error.statusCode = 413;
-      throw error;
-    }
-    chunks.push(buffer);
-  }
-  if (totalBytes === 0) {
-    const error = new Error("Empty telemetry request body");
-    error.statusCode = 400;
-    throw error;
-  }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    const error = new Error("Invalid JSON payload");
-    error.statusCode = 400;
-    throw error;
-  }
-}
-
 function verifySecret(provided, expected) {
   if (typeof provided !== "string" || typeof expected !== "string") return false;
   const providedBuffer = Buffer.from(provided, "utf8");
@@ -156,12 +125,15 @@ export default async function handler(req, res) {
       });
     }
 
-    let body;
-    try {
-      body = await readJsonBody(req);
-    } catch (bodyError) {
-      const statusCode = bodyError.statusCode === 413 ? 413 : 400;
-      return res.status(statusCode).json({ error: bodyError.message || "Invalid telemetry payload" });
+    // Use Vercel's standard JSON body parser. Do not disable bodyParser or
+    // consume the raw request stream: Vercel provides parsed JSON on req.body.
+    let body = req.body;
+    if (typeof body === "string") {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        return res.status(400).json({ error: "Invalid JSON payload" });
+      }
     }
 
     if (!body || typeof body !== "object" || Array.isArray(body)) {
