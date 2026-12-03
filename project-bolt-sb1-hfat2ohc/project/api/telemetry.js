@@ -24,6 +24,19 @@ function bearerToken(req) {
   return match ? match[1] : null;
 }
 
+function parseTelemetryBody(req) {
+  const raw = req.body;
+  if (Buffer.isBuffer(raw)) {
+    try { return JSON.parse(raw.toString("utf8")); }
+    catch { return null; }
+  }
+  if (typeof raw === "string") {
+    try { return JSON.parse(raw); }
+    catch { return null; }
+  }
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+}
+
 function stableEventKey(accountId, nodeId, eventType) {
   const bytes = createHash("sha256")
     .update(`ecovolt:onboarding:${eventType}:${accountId}:${nodeId}`)
@@ -42,10 +55,11 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method Not Allowed" });
   }
 
+  let stage = "request setup";
   try {
-    const supabase = getSupabaseClient();
-
     if (req.method === "GET") {
+      stage = "Supabase client initialization";
+      const supabase = getSupabaseClient();
       const token = bearerToken(req);
       if (!token) return res.status(401).json({ error: "Authentication required" });
 
@@ -125,14 +139,12 @@ export default async function handler(req, res) {
       });
     }
 
-    let body = req.body;
-    if (typeof body === "string") {
-      try { body = JSON.parse(body); }
-      catch { return res.status(400).json({ error: "Invalid JSON payload" }); }
-    }
-
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return res.status(400).json({ error: "Invalid telemetry payload" });
+    // Vercel's JSON parser normally supplies an object. Accept its string/Buffer
+    // representations too, without consuming the request stream a second time.
+    stage = "request body parsing";
+    const body = parseTelemetryBody(req);
+    if (!body) {
+      return res.status(400).json({ error: "Invalid JSON telemetry payload" });
     }
 
     if (
@@ -159,7 +171,19 @@ export default async function handler(req, res) {
     let accountId = null;
     const agentToken = bearerToken(req);
 
+    // Reject unauthenticated legacy requests before initializing Supabase.
+    // Customer agents use their per-node bearer credential below.
+    if (!agentToken) {
+      const expectedSecret = process.env.TELEMETRY_SECRET;
+      if (!expectedSecret) return res.status(503).json({ error: "Server authentication is not configured" });
+      if (!verifySecret(body.auth_key, expectedSecret)) return res.status(401).json({ error: "Unauthorized" });
+    }
+
+    stage = "Supabase client initialization";
+    const supabase = getSupabaseClient();
+
     if (agentToken) {
+      stage = "agent credential validation";
       const tokenHash = createHash("sha256").update(agentToken).digest("hex");
       const { data: credential, error: credentialError } = await supabase
         .from("agent_credentials")
@@ -186,12 +210,9 @@ export default async function handler(req, res) {
       if (activityError) {
         console.error("Credential activity timestamp update failed:", activityError.message);
       }
-    } else {
-      const expectedSecret = process.env.TELEMETRY_SECRET;
-      if (!expectedSecret) return res.status(500).json({ error: "Server authentication is not configured" });
-      if (!verifySecret(body.auth_key, expectedSecret)) return res.status(401).json({ error: "Unauthorized" });
     }
 
+    stage = "telemetry database insert";
     const { data, error } = await supabase
       .from("telemetry_readings")
       .insert({
@@ -212,6 +233,7 @@ export default async function handler(req, res) {
 
     // Only a valid account-linked node token can advance onboarding to connected.
     if (accountId) {
+      stage = "onboarding state update";
       const connectedAt = data.recorded_at || new Date().toISOString();
       const { data: onboardingRow, error: onboardingReadError } = await supabase
         .from("device_onboarding").select("status, last_seen_at")
@@ -260,7 +282,8 @@ export default async function handler(req, res) {
       last_updated: data.recorded_at
     });
   } catch (error) {
-    console.error("Telemetry API error:", error.message);
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error(`Telemetry API error at ${stage}:`, message);
     return res.status(500).json({ error: "Telemetry service unavailable" });
   }
 }
