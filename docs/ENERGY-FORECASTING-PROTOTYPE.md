@@ -6,7 +6,7 @@ This is an isolated, experimental forecasting foundation. It includes a read-onl
 
 ## Read-only API added
 
-The Vercel function in `api/energy-forecast.js` exposes:
+The Vercel function in `api/energy-forecast.ts` exposes:
 
 ```
 GET /api/energy-forecast?node_id=<node>
