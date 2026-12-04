@@ -2,7 +2,27 @@
 
 ## Status
 
-This is an isolated, experimental forecasting foundation. It is not connected to the live dashboard, the telemetry ingestion endpoint, or customer-facing routes. It does not control hardware and does not change Supabase data.
+This is an isolated, experimental forecasting foundation. It includes a read-only Vercel API endpoint, but it is not connected to the live dashboard and has not been deployed or production-validated. It does not modify Supabase data or control hardware.
+
+## Read-only API added
+
+The Vercel function in `api/energy-forecast.js` exposes:
+
+```
+GET /api/energy-forecast?node_id=<node>
+  &horizon_minutes=60
+  &interval_minutes=10
+```
+
+- Requires a valid Supabase user access token in `Authorization: Bearer <session>`.
+- Resolves a customer account from the verified user session; customer-supplied `account_id` is ignored.
+- For an administrator session, requires an explicit `account_id` and `node_id`.
+- Reads only rows matching the resolved `account_id` and requested `node_id`.
+- Reads the most recent 1,000 telemetry rows and does not write to the database.
+- Returns `not_ready` if facility power is missing/insufficient or the latest reading is stale. The live endpoint's freshness limit is capped at 5 minutes and adapts to the observed sampling interval.
+- Does not expose credentials, token hashes, or other tenants' readings.
+
+The telemetry table has RLS enabled and no direct client SELECT policy. This endpoint uses the existing server-only Supabase secret key after verifying the user's session, then enforces account and node filters in the server query. Do not move this query into browser code.
 
 ## What it does
 
@@ -47,21 +67,29 @@ This is a baseline for comparison, not a production-grade predictive model. It m
 
 ## Not included yet
 
-- Supabase query or credentials
-- Tenant/account selection or authorization
-- Dashboard UI or API route
+- Dashboard UI integration
+- Historical backtesting and forecast accuracy evaluation
+- A verified facility-level power sensor and unit contract
 - Model/LLM integration
 - Cooling forecast
 - Hardware actuation
 - Automatic energy-saving claims
 
+## Verified backend and database findings
+
+- The current app uses the Vercel function `api/telemetry.js` as its persistent telemetry ingestion path. It validates registered agent tokens and associates those readings with the credential's `account_id`.
+- The separate `src/app/api/telemetry/route.js` file is a legacy-looking Next.js route in this Vite project; do not treat it as the authoritative writer without a deployment check.
+- RLS is enabled on `telemetry_readings`. No direct `anon` or `authenticated` SELECT policy was found; the existing server API uses the server-only Supabase key.
+- There are 649 telemetry rows in the inspected project. Only 21 are currently account-linked (15 for one node and 6 for another); the older 628 rows have `account_id = NULL`.
+- None of the 649 rows has `facility_power_kw` or `facility_power_watts`. The account-linked rows also have null `gpu_power_draw_watts`, so they cannot support even a device-power forecast.
+- The two account-linked nodes' readings are from November 30, 2026 and are stale relative to the current date. The new endpoint rejects stale live forecasts.
+
 ## Safe next steps
 
-1. Identify the real telemetry ingestion writer and verify how `account_id` is assigned.
-2. Review the telemetry table's RLS and server-side access path before connecting any reads.
-3. Confirm the correct facility-level power metric and units.
-4. Add a read-only, tenant-scoped data adapter.
-5. Run historical walk-forward backtests and compare against the persistence baseline.
-6. Only then consider a dashboard preview or a more advanced forecasting model.
+1. Confirm a real facility or device power sensor and its unit/measurement scope.
+2. Ensure the telemetry agent sends that metric with a documented meaning and calibration.
+3. Collect fresh readings for a single account and node.
+4. Run historical walk-forward backtests and compare against the persistence baseline.
+5. Only then consider dashboard preview or a more advanced forecasting model.
 
 No paid services or new Supabase projects are required for this prototype.
