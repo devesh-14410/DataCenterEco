@@ -52,7 +52,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   const authorization = req.headers.authorization || "";
-  const match = authorization.match(/^Bearer\\s+(.+)$/i);
+  const match = authorization.match(/^Bearer\s+(.+)$/i);
   if (!match) return send(res, 401, { error: "Authentication required" });
 
   const nodeIdValue = queryValue(req.query?.node_id);
