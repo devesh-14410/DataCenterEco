@@ -18,7 +18,7 @@ The pure TypeScript function in `src/lib/forecasting/energyForecast.ts`:
 
 ## Important data limitation discovered in Supabase
 
-The inspected `public.telemetry_readings` table contains historical rows, but the sampled AMD laptop metrics include CPU/RAM/GPU utilization and null GPU power/temperature/VRAM fields. The inspected metric set did not establish a facility-level power reading.
+The inspected `public.telemetry_readings` table contains historical rows, but the sampled AMD laptop metrics include CPU/RAM/GPU utilization and null GPU power/temperature/VRAM fields. A read-only database check confirmed that **0 of 649 rows** contain either `facility_power_kw` or `facility_power_watts`; all 649 rows contain a `gpu_power_draw_watts` key, but GPU-only power is not whole-facility power.
 
 Therefore, the existing AMD laptop history is **not currently sufficient for facility energy forecasting**. GPU utilization is not a substitute for facility kW, and GPU-only power is not whole-facility power. The prototype should return `not_ready` for those rows until a genuine facility power meter or a clearly scoped device power sensor supplies valid power readings.
 
