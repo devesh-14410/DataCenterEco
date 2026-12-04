@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import { forecastFacilityEnergy } from "../src/lib/forecasting/energyForecast";
+import { forecastFacilityEnergy } from "../src/lib/forecasting/energyForecast.js";
 
 type ApiRequest = {
   method?: string;
