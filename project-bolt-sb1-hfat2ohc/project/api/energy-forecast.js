@@ -102,6 +102,51 @@ export default async function handler(req, res) {
     const rows = (data || []).slice().reverse();
     const result = forecastFacilityEnergy(rows, horizonMinutes, intervalMinutes);
 
+    // A mathematically valid forecast from days-old telemetry is not a live forecast.
+    // Keep this API conservative: require recent data before returning a ready result.
+    if (result.status === "ready" && rows.length >= 2) {
+      const timestamps = rows
+        .map((row) => Date.parse(row.recorded_at))
+        .filter((timestamp) => Number.isFinite(timestamp))
+        .sort((a, b) => a - b);
+      const intervals = timestamps.slice(1).map((timestamp, index) =>
+        (timestamp - timestamps[index]) / 1000
+      ).filter((seconds) => seconds > 0);
+      const sortedIntervals = [...intervals].sort((a, b) => a - b);
+      const middle = Math.floor(sortedIntervals.length / 2);
+      const medianIntervalSeconds = sortedIntervals.length
+        ? (sortedIntervals.length % 2
+          ? sortedIntervals[middle]
+          : (sortedIntervals[middle - 1] + sortedIntervals[middle]) / 2)
+        : 0;
+      const latestTimestamp = timestamps[timestamps.length - 1];
+      const ageSeconds = (Date.now() - latestTimestamp) / 1000;
+      const freshnessLimitSeconds = Math.min(300, Math.max(60, medianIntervalSeconds * 3));
+
+      if (ageSeconds < -60) {
+        return send(res, 200, {
+          node_id: nodeId,
+          generated_at: new Date().toISOString(),
+          status: "not_ready",
+          reason: "The latest telemetry timestamp is unexpectedly in the future.",
+          warnings: ["Check device clock synchronization before forecasting."]
+        });
+      }
+
+      if (ageSeconds > freshnessLimitSeconds) {
+        return send(res, 200, {
+          node_id: nodeId,
+          generated_at: new Date().toISOString(),
+          status: "not_ready",
+          reason: "Latest telemetry is stale; a live forecast requires a recent reading.",
+          latest_reading_at: new Date(latestTimestamp).toISOString(),
+          telemetry_age_seconds: Math.round(ageSeconds),
+          freshness_limit_seconds: Math.round(freshnessLimitSeconds),
+          warnings: ["Restart or reconnect the telemetry agent, then request the forecast again."]
+        });
+      }
+    }
+
     return send(res, 200, {
       node_id: nodeId,
       generated_at: new Date().toISOString(),
