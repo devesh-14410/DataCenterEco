@@ -151,11 +151,12 @@ export function forecastFacilityEnergy(
   const forecast: EnergyForecastPoint[] = [];
   let forecastEnergyKwh = 0;
 
-  for (let minute = intervalMinutes; minute <= horizonMinutes; minute += intervalMinutes) {
-    const intervalHours = intervalMinutes / 60;
+  for (let minute = 0; minute < horizonMinutes; minute += intervalMinutes) {
+    const coveredMinutes = Math.min(intervalMinutes, horizonMinutes - minute);
+    const intervalHours = coveredMinutes / 60;
     forecastEnergyKwh += lastPowerKw * intervalHours;
     forecast.push({
-      timestamp: new Date(lastTimestamp + minute * 60_000).toISOString(),
+      timestamp: new Date(lastTimestamp + (minute + coveredMinutes) * 60_000).toISOString(),
       predicted_power_kw: Number(lastPowerKw.toFixed(3)),
       predicted_energy_kwh_for_interval: Number((lastPowerKw * intervalHours).toFixed(4)),
     });
