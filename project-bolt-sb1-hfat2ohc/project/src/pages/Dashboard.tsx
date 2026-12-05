@@ -957,7 +957,7 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
       setOnboardingError(error instanceof Error ? error.message : 'Agent download step could not be saved.');
     }
     setDownloadReady(true);
-    const command = `$ErrorActionPreference = 'Stop'; $agent = Join-Path $env:USERPROFILE 'Downloads\\${downloadedFile}'; if (-not (Test-Path -LiteralPath $agent)) { throw \"Downloaded agent not found: $agent\" }; python -m pip install --user psutil; if ($LASTEXITCODE -ne 0) { throw 'psutil installation failed; agent was not started.' }; python $agent`;
+    const command = `$ErrorActionPreference = 'Stop'; $agent = Join-Path $env:USERPROFILE 'Downloads\\${downloadedFile}'; if (-not (Test-Path -LiteralPath $agent)) { throw \"Downloaded agent not found: $agent\" }; if (-not (Get-Command python -ErrorAction SilentlyContinue)) { throw 'Python 3 is required. Install Python from python.org or your IT-approved software source.' }; python --version; python $agent`;
     try {
       await navigator.clipboard.writeText(command);
       setStartCommandCopied(true);
@@ -1023,8 +1023,8 @@ function ApiView({ isAdmin, copyScript, downloadScript, copyState, copyLoading, 
               <div className="rounded-lg border border-volt-500/25 bg-volt-500/5 p-3">
                 <p className="text-xs font-semibold text-volt-400">Agent download started — check your browser Downloads</p>
                 <p className="mt-1 text-xs text-ink-300">Downloaded file: <code>{downloadedAgentFile}</code>. {startCommandCopied ? 'PowerShell start command copied. Open PowerShell and paste it.' : 'Open PowerShell and run the exact command shown below.'}</p>
-                <code className="mt-2 block break-all text-[11px] text-ink-200">{`$ErrorActionPreference = 'Stop'; $agent = Join-Path $env:USERPROFILE 'Downloads\\${downloadedAgentFile}'; if (-not (Test-Path -LiteralPath $agent)) { throw "Downloaded agent not found: $agent" }; python -m pip install --user psutil; if ($LASTEXITCODE -ne 0) { throw 'psutil installation failed; agent was not started.' }; python $agent`}</code>
-                <p className="mt-2 text-[11px] text-ink-500">When prompted, paste the private node credential into the local terminal. The agent always sends telemetry to EcoVolt's stable production API domain, not a protected Preview URL, so customer devices do not need a Vercel bypass secret. Preview and Production currently share the same Supabase database in this project.</p>
+                <code className="mt-2 block break-all text-[11px] text-ink-200">{`$ErrorActionPreference = 'Stop'; $agent = Join-Path $env:USERPROFILE 'Downloads\\${downloadedAgentFile}'; if (-not (Test-Path -LiteralPath $agent)) { throw "Downloaded agent not found: $agent" }; if (-not (Get-Command python -ErrorAction SilentlyContinue)) { throw 'Python 3 is required. Install Python from python.org or your IT-approved software source.' }; python --version; python $agent`}</code>
+                <p className="mt-2 text-[11px] text-ink-500">When prompted, paste the private node credential into the local terminal. No third-party Python packages or pip installation are required. The agent uses documented operating-system interfaces and optional vendor tools when available; unsupported metrics remain null. It always sends telemetry to EcoVolt's stable production API domain, not a protected Preview URL. Preview and Production currently share the same Supabase database in this project.</p>
               </div>
             )}
           </div>
