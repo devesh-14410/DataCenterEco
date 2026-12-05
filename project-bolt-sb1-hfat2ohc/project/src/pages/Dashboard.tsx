@@ -402,7 +402,7 @@ type ForecastUiState =
   | 'error';
 
 function ClientAnalyticsView() {
-  const apiBase = (import.meta.env.VITE_ECOVOLT_ORCHESTRATION_API_URL || '').replace(/\\/+$/, '');
+  const apiBase = (import.meta.env.VITE_ECOVOLT_ORCHESTRATION_API_URL || '').replace(/\/+$/, '');
   const [tenantIds, setTenantIds] = useState<string[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState('');
   const [forecast, setForecast] = useState<ForecastApiResult | null>(null);
