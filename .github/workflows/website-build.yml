@@ -7,7 +7,7 @@ on:
     branches: [feature/forecast-ui-integration]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -22,17 +22,6 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: project-bolt-sb1-hfat2ohc/project/package-lock.json
-      - name: Apply compatible dependency security updates
-        if: github.ref == 'refs/heads/feature/forecast-ui-integration' || (github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feature/forecast-ui-integration' && github.event.pull_request.head.repo.full_name == github.repository)
-        run: |
-          npm audit fix --package-lock-only --ignore-scripts || true
-          if ! git diff --quiet -- package-lock.json; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add package-lock.json
-            git commit -m "fix: update compatible vulnerable npm dependencies"
-            git push origin HEAD:feature/forecast-ui-integration
-          fi
       - run: npm ci
       - name: Summarize dependency advisories
         run: |
