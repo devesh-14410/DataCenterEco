@@ -368,110 +368,42 @@ function ClientTelemetryPanel() {
 }
 
 type ForecastApiResult = {
-  tenant_id: string;
-  status: string;
-  forecast_status: string;
-  model: string;
-  interval_hours: number;
-  forecast_kw: number[];
-  forecast_energy_kwh: number[];
-  holdout_evaluation: {
-    scores?: {
-      moving_average?: { mae?: number; wape_percent?: number | null };
-    };
-  };
-  rolling_origin_evaluation?: { status?: string; origins?: number };
-  input_quality: {
-    sample_count: number;
-    metric: string;
-    unit: string;
-    timestamp_start: string;
-    timestamp_end: string;
-    latest_age_seconds: number;
-  };
+  status: 'ready';
+  method: string;
+  source_metric: string;
+  sample_count: number;
+  first_reading_at: string;
+  last_reading_at: string;
+  median_interval_seconds: number;
+  trend: string;
+  trend_percent_per_hour: number;
+  forecast_horizon_minutes: number;
+  forecast: Array<{
+    timestamp: string;
+    predicted_power_kw: number;
+    predicted_energy_kwh_for_interval: number;
+  }>;
+  forecast_energy_kwh: number;
+  warnings: string[];
 };
 
-type ForecastUiState =
-  | 'config'
-  | 'loading'
-  | 'ready'
-  | 'no-tenant'
-  | 'no-history'
-  | 'meter-required'
-  | 'unavailable'
-  | 'error';
+type ForecastUiState = 'loading' | 'ready' | 'no-node' | 'not-ready' | 'error';
 
 function ClientAnalyticsView() {
-  const apiBase = (import.meta.env.VITE_ECOVOLT_ORCHESTRATION_API_URL || '').replace(/\/+$/, '');
-  const [tenantIds, setTenantIds] = useState<string[]>([]);
-  const [selectedTenantId, setSelectedTenantId] = useState('');
+  const [nodeId, setNodeId] = useState('');
   const [forecast, setForecast] = useState<ForecastApiResult | null>(null);
-  const [state, setState] = useState<ForecastUiState>(apiBase ? 'loading' : 'config');
-  const [message, setMessage] = useState(
-    apiBase ? 'Checking your secure tenant connection…' : 'Forecast service is not connected to this website yet.'
-  );
+  const [state, setState] = useState<ForecastUiState>('loading');
+  const [message, setMessage] = useState('Checking your connected hardware…');
   const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
-    if (!apiBase) {
-      setState('config');
-      setMessage('Set VITE_ECOVOLT_ORCHESTRATION_API_URL in the website environment to connect the forecasting service.');
-      return;
-    }
-    const controller = new AbortController();
-
-    async function loadTenants() {
-      setState('loading');
-      setMessage('Resolving your account securely…');
-      const { data, error } = await supabase.auth.getSession();
-      const accessToken = data.session?.access_token;
-      if (error || !accessToken) {
-        setState('error');
-        setMessage('Your secure session is unavailable. Please sign in again.');
-        return;
-      }
-
-      const response = await fetch(`${apiBase}/v1/me/tenants`, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${accessToken}` },
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(typeof body.detail === 'string' ? body.detail : 'Unable to resolve your EcoVolt account.');
-      }
-      const ids = Array.isArray(body.tenant_ids)
-        ? body.tenant_ids.filter((value: unknown): value is string => typeof value === 'string')
-        : [];
-      setTenantIds(ids);
-      if (ids.length === 0) {
-        setSelectedTenantId('');
-        setForecast(null);
-        setState('no-tenant');
-        setMessage('No customer account is linked to this signed-in user yet.');
-        return;
-      }
-      setSelectedTenantId((current) => ids.includes(current) ? current : ids[0]);
-    }
-
-    loadTenants().catch((error: unknown) => {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
-      setState('error');
-      setMessage(error instanceof Error ? error.message : 'Unable to connect to the forecasting service.');
-    });
-
-    return () => controller.abort();
-  }, [apiBase, refreshKey]);
-
-  useEffect(() => {
-    if (!apiBase || !selectedTenantId) return;
     const controller = new AbortController();
 
     async function loadForecast() {
       setState('loading');
       setForecast(null);
-      setMessage('Loading verified facility-power history…');
+      setMessage('Resolving your customer account and latest hardware node…');
+
       const { data, error } = await supabase.auth.getSession();
       const accessToken = data.session?.access_token;
       if (error || !accessToken) {
@@ -480,40 +412,54 @@ function ClientAnalyticsView() {
         return;
       }
 
-      const response = await fetch(
-        `${apiBase}/v1/tenants/${encodeURIComponent(selectedTenantId)}/forecast/latest`,
+      const headers = { Authorization: `Bearer ${accessToken}` };
+      const telemetryResponse = await fetch('/api/telemetry?scope=customer', {
+        method: 'GET',
+        headers,
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const telemetry = await telemetryResponse.json().catch(() => ({}));
+      if (!telemetryResponse.ok) {
+        throw new Error(typeof telemetry.error === 'string' ? telemetry.error : 'Unable to load your connected hardware.');
+      }
+
+      if (typeof telemetry.node_id !== 'string' || !telemetry.node_id.trim()) {
+        setNodeId('');
+        setState('no-node');
+        setMessage('No hardware node is linked to this customer account yet. Connect your EcoVolt agent first.');
+        return;
+      }
+
+      setNodeId(telemetry.node_id);
+      setMessage('Checking measured facility-power history…');
+      const forecastResponse = await fetch(
+        `/api/energy-forecast?node_id=${encodeURIComponent(telemetry.node_id)}`,
         {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ max_samples: 168, horizon: 6, holdout_size: 1, window: 6 }),
+          method: 'GET',
+          headers,
           cache: 'no-store',
           signal: controller.signal,
         }
       );
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const detail = typeof body.detail === 'string' ? body.detail : 'Forecast is not available yet.';
-        if (response.status === 404) {
-          setState('no-history');
-          setMessage('At least three valid, timestamped meter readings are required before a forecast can be produced.');
-        } else if (response.status === 422 && detail.toLowerCase().includes('facility power')) {
-          setState('meter-required');
-          setMessage('The connected node is sending host telemetry, but no facility_power_kw meter readings are available. Connect a supported facility power meter; CPU/GPU utilization is not converted into electricity use.');
-        } else if (response.status === 503) {
-          setState('unavailable');
-          setMessage('Forecast storage or the orchestration service is not configured or is temporarily unavailable.');
-        } else {
-          setState('error');
-          setMessage(detail);
-        }
+      const body = await forecastResponse.json().catch(() => ({}));
+      if (!forecastResponse.ok) {
+        throw new Error(typeof body.error === 'string' ? body.error : 'Unable to calculate the energy forecast.');
+      }
+
+      if (body.status === 'not_ready') {
+        setForecast(null);
+        setState('not-ready');
+        setMessage(typeof body.reason === 'string' ? body.reason : 'More verified facility-power readings are required.');
         return;
       }
+      if (body.status !== 'ready' || !Array.isArray(body.forecast)) {
+        throw new Error('The forecasting API returned an unexpected response.');
+      }
+
       setForecast(body as ForecastApiResult);
       setState('ready');
-      setMessage('Forecast generated from the latest tenant-scoped facility meter history.');
+      setMessage('Forecast calculated from verified, tenant-scoped facility-power history.');
     }
 
     loadForecast().catch((error: unknown) => {
@@ -523,14 +469,12 @@ function ClientAnalyticsView() {
     });
 
     return () => controller.abort();
-  }, [apiBase, selectedTenantId, refreshKey]);
+  }, [refreshKey]);
 
-  const forecastPoints: ChartPoint[] = (forecast?.forecast_kw ?? []).map((value, index) => ({
-    label: `+${index + 1}`,
-    value,
+  const forecastPoints: ChartPoint[] = (forecast?.forecast ?? []).map((point) => ({
+    label: new Date(point.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    value: point.predicted_power_kw,
   }));
-  const totalForecastEnergy = forecast?.forecast_energy_kwh.reduce((sum, value) => sum + value, 0) ?? 0;
-  const movingAverageScore = forecast?.holdout_evaluation.scores?.moving_average;
   const isLoading = state === 'loading';
 
   return (
@@ -539,30 +483,17 @@ function ClientAnalyticsView() {
         <div>
           <h1 className="text-xl font-bold text-ink-100">Energy & Performance Forecast</h1>
           <p className="text-sm text-ink-400">Measured facility-power history · advisory baseline only</p>
+          {nodeId && <p className="mt-1 text-xs text-ink-500">Node: {nodeId}</p>}
         </div>
-        <div className="flex items-center gap-2">
-          {tenantIds.length > 1 && (
-            <select
-              aria-label="Customer account"
-              value={selectedTenantId}
-              onChange={(event) => setSelectedTenantId(event.target.value)}
-              className="rounded-lg border border-ink-700 bg-ink-900 px-3 py-2 text-xs text-ink-100"
-            >
-              {tenantIds.map((tenantId) => (
-                <option key={tenantId} value={tenantId}>{tenantId.slice(0, 8)}…</option>
-              ))}
-            </select>
-          )}
-          <button
-            type="button"
-            onClick={() => setRefreshKey((value) => value + 1)}
-            disabled={isLoading}
-            className="btn-ghost rounded-lg px-3 py-2 text-xs"
-          >
-            <RefreshCw size={14} className={`mr-1 inline ${isLoading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setRefreshKey((value) => value + 1)}
+          disabled={isLoading}
+          className="btn-ghost rounded-lg px-3 py-2 text-xs"
+        >
+          <RefreshCw size={14} className={`mr-1 inline ${isLoading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
       </div>
 
       {state !== 'ready' && (
@@ -570,15 +501,12 @@ function ClientAnalyticsView() {
           <div className="flex items-center gap-2 text-sm font-semibold text-amber-300">
             <AlertTriangle size={16} />
             {state === 'loading' ? 'Forecast service' :
-              state === 'config' ? 'Forecast API not connected' :
-              state === 'no-tenant' ? 'Customer account not linked' :
-              state === 'no-history' ? 'Not enough meter history' :
-              state === 'meter-required' ? 'Facility power meter required' :
-              state === 'unavailable' ? 'Forecast service unavailable' : 'Forecast not available'}
+              state === 'no-node' ? 'Hardware node not connected' :
+              state === 'not-ready' ? 'Verified facility-power data required' : 'Forecast not available'}
           </div>
           <p className="mt-2 text-sm text-ink-300">{message}</p>
           <p className="mt-2 text-xs text-ink-400">
-            No simulated energy use or savings are shown. Forecasting requires real, regularly sampled facility_power_kw measurements.
+            No simulated energy use or savings are shown. CPU/GPU utilization and device-only power are not treated as total facility electricity.
           </p>
         </section>
       )}
@@ -589,21 +517,21 @@ function ClientAnalyticsView() {
             <div className="card-surface rounded-xl p-5">
               <p className="text-xs text-ink-400">Next interval power forecast</p>
               <p className="mt-2 text-2xl font-bold text-volt-400">
-                {forecast.forecast_kw[0]?.toFixed(1) ?? 'N/A'} <span className="text-sm text-ink-400">kW</span>
+                {forecast.forecast[0]?.predicted_power_kw.toFixed(2) ?? 'N/A'} <span className="text-sm text-ink-400">kW</span>
               </p>
             </div>
             <div className="card-surface rounded-xl p-5">
-              <p className="text-xs text-ink-400">Forecast energy · next {forecast.forecast_kw.length} intervals</p>
+              <p className="text-xs text-ink-400">Forecast energy · next {forecast.forecast_horizon_minutes} minutes</p>
               <p className="mt-2 text-2xl font-bold text-volt-400">
-                {totalForecastEnergy.toFixed(2)} <span className="text-sm text-ink-400">kWh</span>
+                {forecast.forecast_energy_kwh.toFixed(3)} <span className="text-sm text-ink-400">kWh</span>
               </p>
             </div>
             <div className="card-surface rounded-xl p-5">
-              <p className="text-xs text-ink-400">History used</p>
+              <p className="text-xs text-ink-400">Verified history used</p>
               <p className="mt-2 text-2xl font-bold text-ink-100">
-                {forecast.input_quality.sample_count} <span className="text-sm text-ink-400">samples</span>
+                {forecast.sample_count} <span className="text-sm text-ink-400">samples</span>
               </p>
-              <p className="mt-1 text-xs text-ink-500">Every {forecast.interval_hours} hour(s)</p>
+              <p className="mt-1 text-xs text-ink-500">Median interval: {forecast.median_interval_seconds.toFixed(1)} sec</p>
             </div>
           </div>
 
@@ -615,11 +543,16 @@ function ClientAnalyticsView() {
               <LiveChart data={forecastPoints} color="#22c55e" unit="kW" height={210} />
             </div>
             <div className="mt-4 grid gap-3 text-xs text-ink-400 sm:grid-cols-2">
-              <p>Chronological holdout MAE: {typeof movingAverageScore?.mae === 'number' ? `${movingAverageScore.mae.toFixed(2)} kW` : 'N/A'}</p>
-              <p>Holdout WAPE: {typeof movingAverageScore?.wape_percent === 'number' ? `${movingAverageScore.wape_percent.toFixed(1)}%` : 'N/A'}</p>
-              <p>Rolling-origin evaluation: {forecast.rolling_origin_evaluation?.status ?? 'not available'}</p>
-              <p>Model: {forecast.model}</p>
+              <p>Method: {forecast.method}</p>
+              <p>Source: {forecast.source_metric}</p>
+              <p>Recent trend: {forecast.trend} ({forecast.trend_percent_per_hour.toFixed(2)}%/hour)</p>
+              <p>Last reading: {new Date(forecast.last_reading_at).toLocaleString()}</p>
             </div>
+            {forecast.warnings.length > 0 && (
+              <ul className="mt-3 list-disc space-y-1 pl-5 text-xs text-amber-300">
+                {forecast.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+              </ul>
+            )}
           </section>
 
           <section className="rounded-xl border border-ink-700/60 bg-ink-900/30 p-4">
