@@ -22,7 +22,6 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: project-bolt-sb1-hfat2ohc/project/package-lock.json
-      - run: npm ci
       - name: Refresh lockfile for patched production WebSocket dependency
         if: github.event_name == 'push' && github.ref == 'refs/heads/feature/forecast-ui-integration'
         run: |
@@ -34,7 +33,7 @@ jobs:
             git commit -m "fix: pin patched production WebSocket dependency"
             git push origin HEAD:feature/forecast-ui-integration
           fi
-          npm ci
+      - run: npm ci
       - name: Summarize dependency advisories
         run: |
           npm audit --json > npm-audit.json || true
