@@ -18,10 +18,8 @@ import time
 import urllib.error
 import urllib.request
 
-ECOVOLT_ENDPOINT = os.environ.get(
-    "ECOVOLT_ENDPOINT", "https://ecovoltofficial.in/api/telemetry"
-)
-ECOVOLT_NODE_ID = ""  # Set by Script Hub; ECOVOLT_NODE_ID environment variable takes priority.
+ECOVOLT_ENDPOINT = os.environ.get("ECOVOLT_ENDPOINT", "https://ecovoltofficial.in/api/telemetry")
+ECOVOLT_NODE_ID = ""
 INTERVAL_SECONDS = max(5, int(os.environ.get("ECOVOLT_INTERVAL_SECONDS", "5")))
 REQUEST_TIMEOUT_SECONDS = 15
 
